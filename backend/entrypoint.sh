@@ -30,6 +30,13 @@ fi
 python manage.py migrate --noinput
 python manage.py collectstatic --noinput || true
 
-# Development server (can switch to gunicorn for production)
-HOST=0.0.0.0 PORT=8000
-exec python manage.py runserver $HOST:$PORT
+# Start server
+HOST=0.0.0.0
+PORT=${PORT:-8000}
+if [ "${GUNICORN}" = "1" ]; then
+  echo "Starting gunicorn on ${HOST}:${PORT}"
+  exec gunicorn server.wsgi:application --bind ${HOST}:${PORT} --workers 2 --threads 4 --timeout 120
+else
+  echo "Starting Django dev server on ${HOST}:${PORT}"
+  exec python manage.py runserver ${HOST}:${PORT}
+fi

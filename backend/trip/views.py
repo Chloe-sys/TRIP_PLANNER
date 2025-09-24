@@ -5,6 +5,7 @@ from django.conf import settings
 from datetime import datetime, timezone, timedelta
 
 from .services import ors
+from .services import osrm
 from .services.hos_engine import HOSEngine, Stop
 
 
@@ -76,22 +77,34 @@ def plan_trip(request):
     try:
         route = ors.directions(coords)
     except Exception as e:
-        return Response({"error": f"Routing failed: {e}"}, status=502)
+        # Fallback to OSRM if ORS routing fails
+        try:
+            route = osrm.directions(coords)
+        except Exception as e2:
+            return Response({"error": f"Routing failed: {e2}"}, status=502)
 
     distance_miles = float(route["distance_miles"]) if route else 0.0
     duration_hours = float(route["duration_hours"]) if route else 0.0
     polyline = route.get("polyline", []) if route else []
 
-    # Create basic stops: pickup at start (1h on-duty), fueling every 1000 mi (40 min avg), dropoff at end (1h on-duty)
+    # Create basic stops: pickup at start (1h on-duty), fueling later via HOS engine, dropoff at end (1h on-duty)
     stops = []
     pickup_dt = start_dt
+    # Try to assign pickup coordinates from polyline start or geocode result
+    pickup_latlng = None
+    if polyline:
+        lng0, lat0 = polyline[0]
+        pickup_latlng = (float(lat0), float(lng0))
+    elif p_coord:
+        pickup_latlng = (float(p_coord[1]), float(p_coord[0]))
+
     stops.append({
         "type": "PICKUP",
         "at": pickup_dt.isoformat(),
         "duration_minutes": 60,
         "label": c_label or "Current → Pickup",
-        "lat": None,
-        "lng": None,
+        "lat": pickup_latlng[0] if pickup_latlng else None,
+        "lng": pickup_latlng[1] if pickup_latlng else None,
     })
 
     # Estimate fueling stops count
@@ -123,18 +136,35 @@ def plan_trip(request):
         "label": d_label or "Dropoff",
     })
 
-    # Run simplified HOS simulation for logs
+    # Run HOS simulation with route to compute day-by-day segments and fuel stops
     engine = HOSEngine(start_dt=start_dt, current_cycle_used_hours=cycle_used)
-    sim = engine.simulate_simple(total_distance_miles=distance_miles, avg_speed_mph=60.0)
+    sim = engine.simulate_with_route(total_distance_miles=distance_miles, duration_hours=duration_hours, polyline=polyline, avg_speed_mph=60.0)
 
-    # Shape logs for frontend
+    # Merge engine fuel stops with basic stops
+    for st in sim.stops:
+        stops.append({
+            "type": st.type,
+            "at": (st.at.isoformat() if isinstance(st.at, datetime) else str(st.at)),
+            "duration_minutes": st.duration_minutes,
+            "lat": st.lat,
+            "lng": st.lng,
+            "label": st.label,
+        })
+
+    # Shape logs for frontend with SVG preview and downloadable PDF (data URI placeholder)
     logs_out = []
     for i, dlog in enumerate(sim.logs, start=1):
+        svg = HOSEngine.render_log_svg(dlog)
+        svg_uri = HOSEngine.svg_to_data_uri(svg)
+        pdf_bytes = HOSEngine.render_log_pdf_bytes(dlog)
+        pdf_uri = HOSEngine.pdf_data_uri(pdf_bytes)
         logs_out.append({
             "day": i,
             "date": dlog.date,
             "segments": dlog.segments,
-            "pdf_url": None,
+            "svg_data_uri": svg_uri,
+            "pdf_url": pdf_uri,
+            "compliant": bool(getattr(dlog, "compliant", True)),
         })
 
     return Response({

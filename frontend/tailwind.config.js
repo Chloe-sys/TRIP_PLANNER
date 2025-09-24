@@ -7,25 +7,27 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Palette from spec
-        background: '#FFFFFF', // primary background
-        background2: '#F8F9FA', // secondary background
-        text: '#1A1A1A', // primary text
-        text2: '#6C757D', // secondary text
-        brand: {
-          primary: '#007BFF', // vibrant blue
-          secondary: '#6610F2', // indigo
+        // Primary palette per spec
+        bgPrimary: '#FFFFFF', // main background
+        bgSecondary: '#F8F9FA', // subtle sections
+        textPrimary: '#1A1A1A',
+        textSecondary: '#6C757D',
+
+        primary: '#007BFF', // vibrant blue
+        indigoBrand: '#6610F2', // deep indigo
+        successBrand: '#28A745',
+        warningBrand: '#FFC107',
+
+        // Shades for headers/cards
+        navy: {
+          800: '#0B2344',
+          900: '#081A33',
         },
-        state: {
-          success: '#28A745',
-          warning: '#FFC107',
+        slateBlue: {
+          100: '#e6f0ff',
+          200: '#d1e4ff',
+          300: '#b3d2ff',
         }
-      },
-      boxShadow: {
-        card: '0 10px 20px -5px rgba(0,0,0,0.08), 0 6px 10px -5px rgba(0,0,0,0.04)',
-      },
-      borderRadius: {
-        xl: '14px',
       }
     },
   },

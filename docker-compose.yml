@@ -11,7 +11,7 @@ services:
     volumes:
       - db_data:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "5433:5432"
 
   backend:
     build:
@@ -33,7 +33,7 @@ services:
       - db
     volumes:
       - ./backend:/app
-    command: /app/entrypoint.sh
+    command: ["sh", "/app/entrypoint.sh"]
 
   frontend:
     build:

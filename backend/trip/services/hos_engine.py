@@ -33,6 +33,7 @@ class DayLog:
     segments: List[dict] = field(default_factory=list)
     total_driving_hours: float = 0.0
     total_on_duty_hours: float = 0.0
+    compliant: bool = True
 
 
 @dataclass
@@ -131,4 +132,203 @@ class HOSEngine:
                 total_minutes = 0
             total_hours += total_minutes / 60.0
         result.total_duration_hours = total_hours
+        return result
+
+    @staticmethod
+    def render_log_pdf_bytes(day_log: DayLog) -> bytes:
+        """Generate a simple PDF page with the day's timeline using ReportLab."""
+        from io import BytesIO
+        from reportlab.pdfgen import canvas
+        from reportlab.lib.pagesizes import letter
+        from reportlab.lib.units import inch
+        buf = BytesIO()
+        c = canvas.Canvas(buf, pagesize=letter)
+        width, height = letter
+        margin = 36
+        c.setTitle(f"HOS Log Day {day_log.day_index}")
+        c.setFillColorRGB(0.045, 0.137, 0.267)  # navy
+        c.rect(0, height-50, width, 50, fill=1, stroke=0)
+        c.setFillColorRGB(1,1,1)
+        c.setFont("Helvetica-Bold", 14)
+        c.drawString(margin, height-35, f"Day {day_log.day_index} — {day_log.date}")
+        # Grid area
+        top = height - 100
+        bottom = 150
+        left = margin
+        right = width - margin
+        c.setStrokeColorRGB(0.8,0.87,1)
+        for h in range(0, 25, 2):
+            x = left + (right-left)* (h/24.0)
+            c.line(x, bottom, x, top)
+            c.setFont("Helvetica", 8)
+            c.drawString(x-10, top+5, f"{h:02d}:00")
+        # Segments
+        def color_for(status):
+            return {
+                "OFF_DUTY": (0.86, 0.21, 0.27),
+                "SLEEPER": (0.42, 0.46, 0.49),
+                "DRIVING": (0.16, 0.66, 0.27),
+                "ON_DUTY": (0.05, 0.79, 0.94),
+            }.get(status, (1,1,1))
+        for seg in day_log.segments:
+            x1 = left + (right-left) * (seg["start_minute"]/ (24*60))
+            x2 = left + (right-left) * (seg["end_minute"]/ (24*60))
+            r,g,b = color_for(seg["status"])
+            c.setFillColorRGB(r,g,b)
+            c.roundRect(x1, bottom+10, max(2, x2-x1), (top-bottom)-20, 6, stroke=0, fill=1)
+        # Totals line
+        c.setFillColorRGB(0,0,0)
+        c.setFont("Helvetica", 10)
+        c.drawString(margin, bottom-20, f"Driving: {day_log.total_driving_hours:.1f}h  |  On Duty: {day_log.total_on_duty_hours:.1f}h  |  Off Duty: >= 10h")
+        c.showPage()
+        c.save()
+        return buf.getvalue()
+
+    # ----- Lightweight rendering helpers -----
+    @staticmethod
+    def render_log_svg(day_log: DayLog, width: int = 680, height: int = 220) -> str:
+        """Return an SVG string visualizing the day's segments in a 24h grid."""
+        pad = 20
+        top = 60
+        bottom = height - 40
+        left = pad
+        right = width - pad
+        hour_w = (right - left) / 24
+        colors = {
+            "OFF_DUTY": "#dc3545",
+            "SLEEPER": "#6C757D",
+            "DRIVING": "#28A745",
+            "ON_DUTY": "#0DCAF0",
+        }
+        parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">']
+        parts.append('<defs><style><![CDATA[text{font-family:system-ui,Segoe UI,Arial;font-size:11px}]]></style></defs>')
+        parts.append('<rect width="100%" height="100%" rx="12" fill="#0B2344"/>')
+        parts.append(f'<text x="{pad}" y="28" fill="#fff" font-weight="600">Day {day_log.day_index} — {day_log.date}</text>')
+        # vertical grid lines every 2h
+        for h in range(0, 25, 2):
+            x = left + h * hour_w
+            parts.append(f'<line x1="{x}" y1="{top}" x2="{x}" y2="{bottom}" stroke="#ffffff22" stroke-width="1"/>')
+            parts.append(f'<text x="{x}" y="{top-8}" fill="#cfe2ff">{(h%24):02d}:00</text>')
+        # segments
+        for seg in day_log.segments:
+            x1 = left + (seg["start_minute"] / 60) * hour_w
+            x2 = left + (seg["end_minute"] / 60) * hour_w
+            parts.append(
+                f'<rect x="{x1}" y="{top+10}" width="{max(1, x2-x1)}" height="{(bottom-top)-20}" rx="6" fill="{colors.get(seg["status"], "#fff")}" opacity="0.9" />'
+            )
+        parts.append('</svg>')
+        return ''.join(parts)
+
+    @staticmethod
+    def svg_to_data_uri(svg: str) -> str:
+        from urllib.parse import quote
+        return f"data:image/svg+xml;charset=utf-8,{quote(svg)}"
+
+    @staticmethod
+    def pdf_data_uri(pdf_bytes: bytes) -> str:
+        import base64
+        b64 = base64.b64encode(pdf_bytes).decode('ascii')
+        return f"data:application/pdf;base64,{b64}"
+
+    def simulate_with_route(self, total_distance_miles: float, duration_hours: float, polyline: List[List[float]], avg_speed_mph: float = 60.0) -> SimulationResult:
+        """A more complete day-by-day simulation honoring HOS constraints and fuel every ~1000 miles.
+        This uses an average MPH to convert miles to time and positions fuel stops along the route polyline.
+        """
+        result = SimulationResult(total_distance_miles=total_distance_miles, total_duration_hours=duration_hours)
+        remaining_miles = max(0.0, float(total_distance_miles))
+        current_dt = self.start_dt
+        day_index = 1
+        miles_since_fuel = 0.0
+
+        # Helper to approximate a coordinate along the polyline by distance ratio of the whole route.
+        def coord_at_ratio(ratio: float):
+            if not polyline:
+                return None, None
+            idx = int(min(max(ratio, 0.0), 1.0) * (len(polyline) - 1))
+            idx = max(0, min(idx, len(polyline) - 1))
+            lng, lat = polyline[idx]
+            return float(lat), float(lng)
+
+        total_driven = 0.0
+        while remaining_miles > 1e-6:
+            # 34-hour restart if cycle exhausted
+            if self.remaining_cycle_hours() <= 0.0:
+                restart = int(34 * 60)
+                dlog = DayLog(day_index=day_index, date=current_dt.date().isoformat())
+                dlog.segments.append({"start_minute": 0, "end_minute": restart, "status": "OFF_DUTY"})
+                result.logs.append(dlog)
+                current_dt += timedelta(minutes=restart)
+                self.cycle_used = 0.0
+                day_index += 1
+                continue
+
+            dlog = DayLog(day_index=day_index, date=current_dt.date().isoformat())
+            minutes = 0
+            driving_today = 0.0
+            on_duty_window = 0.0
+
+            # First drive block up to 8 hours
+            block1 = min(8.0, MAX_DRIVE_HOURS_PER_DAY, remaining_miles / avg_speed_mph, self.remaining_cycle_hours())
+            if block1 > 0:
+                dm = int(block1 * 60)
+                dlog.segments.append({"start_minute": minutes, "end_minute": minutes + dm, "status": "DRIVING"})
+                minutes += dm
+                driving_today += block1
+                on_duty_window += block1
+                self.cycle_used += block1
+                remaining_miles -= block1 * avg_speed_mph
+                total_driven += block1 * avg_speed_mph
+                miles_since_fuel += block1 * avg_speed_mph
+
+            # Fuel stop if needed
+            if miles_since_fuel >= FUEL_INTERVAL_MILES and remaining_miles > 0:
+                fuel_min = 45
+                dlog.segments.append({"start_minute": minutes, "end_minute": minutes + fuel_min, "status": "ON_DUTY"})
+                minutes += fuel_min
+                on_duty_window += fuel_min / 60.0
+                self.cycle_used += fuel_min / 60.0
+                ratio = (total_driven) / max(total_distance_miles, 1e-6)
+                lat, lng = coord_at_ratio(ratio)
+                result.stops.append(Stop(type="FUEL", at=current_dt + timedelta(minutes=minutes), duration_minutes=fuel_min, lat=lat, lng=lng, label="Fuel"))
+                miles_since_fuel = 0.0
+
+            # 30-minute break after 8h driving if still have distance
+            if remaining_miles > 0 and driving_today >= REQUIRED_BREAK_AFTER_DRIVE_HOURS:
+                dlog.segments.append({"start_minute": minutes, "end_minute": minutes + BREAK_DURATION_MIN, "status": "OFF_DUTY"})
+                minutes += BREAK_DURATION_MIN
+                # Add BREAK stop on map
+                ratio = (total_driven) / max(total_distance_miles, 1e-6)
+                lat, lng = coord_at_ratio(ratio)
+                result.stops.append(Stop(type="BREAK", at=current_dt + timedelta(minutes=minutes), duration_minutes=BREAK_DURATION_MIN, lat=lat, lng=lng, label="30-min Break"))
+
+            # Second drive block up to remaining of 11h and within 14h window
+            block2 = min(MAX_DRIVE_HOURS_PER_DAY - driving_today,
+                          remaining_miles / avg_speed_mph,
+                          self.remaining_cycle_hours(),
+                          max(0.0, MAX_ON_DUTY_WINDOW_HOURS - on_duty_window))
+            if block2 > 0:
+                dm2 = int(block2 * 60)
+                dlog.segments.append({"start_minute": minutes, "end_minute": minutes + dm2, "status": "DRIVING"})
+                minutes += dm2
+                driving_today += block2
+                on_duty_window += block2
+                self.cycle_used += block2
+                remaining_miles -= block2 * avg_speed_mph
+                total_driven += block2 * avg_speed_mph
+                miles_since_fuel += block2 * avg_speed_mph
+
+            # Compute totals and compliance
+            drive_minutes = sum((s["end_minute"] - s["start_minute"]) for s in dlog.segments if s["status"] == "DRIVING")
+            on_duty_minutes = sum((s["end_minute"] - s["start_minute"]) for s in dlog.segments if s["status"] in ("DRIVING","ON_DUTY"))
+            dlog.total_driving_hours = drive_minutes/60.0
+            dlog.total_on_duty_hours = on_duty_minutes/60.0
+            # End-of-day required off-duty 10h
+            off_needed = int(MIN_OFF_DUTY_BETWEEN_DAYS_HOURS * 60)
+            dlog.segments.append({"start_minute": minutes, "end_minute": minutes + off_needed, "status": "OFF_DUTY"})
+            # Compliance check
+            dlog.compliant = (dlog.total_driving_hours <= MAX_DRIVE_HOURS_PER_DAY + 1e-6) and (dlog.total_on_duty_hours <= MAX_ON_DUTY_WINDOW_HOURS + 1e-6)
+            result.logs.append(dlog)
+            current_dt += timedelta(minutes=minutes + off_needed)
+            day_index += 1
+
         return result
