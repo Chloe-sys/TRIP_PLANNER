@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.env
+.env.local
+.env.*.local
+
+# Node
+node_modules/
+dist/
+.docusaurus/
+.npm/
+
+# Vite
+vite.svg
+
+# OS
+.DS_Store
+
+# Docker
+*.log
+.cache/
+
+# IDE
+.vscode/
+.idea/
+
+# Coverage
+coverage/
+.pytest_cache/
+
+# Build
+build/
+staticfiles/

@@ -1,0 +1,12 @@
+Django==5.0.7
+djangorestframework==3.15.2
+django-cors-headers==4.4.0
+psycopg2-binary==2.9.9
+python-dotenv==1.0.1
+requests==2.32.3
+reportlab==4.2.2
+svgwrite==1.4.3
+dj-database-url==2.2.0
+gunicorn==22.0.0
+pytest==8.3.2
+pytest-django==4.9.0
