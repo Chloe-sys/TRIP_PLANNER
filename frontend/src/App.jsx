@@ -51,6 +51,93 @@ function MiniStat({ label, value, helper, color }) {
   )
 }
 
+function InfoItem({ label, value }) {
+  return (
+    <div>
+      <div className="text-[11px] text-textSecondary uppercase tracking-wide">{label}</div>
+      <div className="font-semibold mt-0.5">{value}</div>
+    </div>
+  )
+}
+
+function ExportModal({ onClose, log, form, result }) {
+  if (!log) return null
+  const download = () => {
+    if (!log?.pdf_url) return
+    const a = document.createElement('a')
+    a.href = log.pdf_url
+    a.download = `hos-log-day-${log.day}.pdf`
+    a.click()
+  }
+  const printNow = () => {
+    const w = window.open('', '_blank')
+    if (!w) return
+    w.document.write(`<img src='${log.svg_data_uri || ''}' style='width:100%'/>`)
+    w.document.close(); w.focus(); w.print();
+  }
+  const driving = hoursFromSegments(log.segments,'DRIVING').toFixed(1)
+  const onduty = (hoursFromSegments(log.segments,'DRIVING')+hoursFromSegments(log.segments,'ON_DUTY')).toFixed(1)
+  const offduty = hoursFromSegments(log.segments,'OFF_DUTY').toFixed(1)
+  return (
+    <div className="fixed inset-0 z-50">
+      <div className="absolute inset-0 bg-black/50" onClick={onClose}></div>
+      <div className="absolute inset-x-4 md:inset-x-16 lg:inset-x-32 top-10 bottom-10 bg-white rounded-xl shadow-2xl overflow-hidden flex flex-col">
+        <div className="px-4 py-3 bg-navy-900 text-white flex items-center justify-between">
+          <div className="text-lg font-semibold">HOS COMPLIANCE EXPORT</div>
+          <div className="flex items-center gap-2">
+            <button className="bg-white/10 hover:bg-white/20 px-3 py-1 rounded" onClick={printNow}>PRINT</button>
+            <button className="bg-primary text-white px-3 py-1 rounded" onClick={download}>DOWNLOAD PDF</button>
+            <button className="ml-2 text-white/80 hover:text-white" onClick={onClose}>✕</button>
+          </div>
+        </div>
+        <div className="flex-1 overflow-auto p-4 bg-slate-50">
+          <div className="max-w-5xl mx-auto space-y-6">
+            <div className="rounded-xl border overflow-hidden">
+              <div className="px-4 py-3 bg-navy-800 text-white font-semibold">TRIP INFORMATION</div>
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4 p-4">
+                <InfoItem label="CURRENT LOCATION" value={form.current_location || '-'} />
+                <InfoItem label="TRIP START DATE/TIME" value={result?.meta?.start_datetime || '—'} />
+                <InfoItem label="PICKUP LOCATION" value={form.pickup_location || '-'} />
+                <InfoItem label="CURRENT CYCLE HOURS" value={`${Number(form.current_cycle_used_hours||0)} hours`} />
+                <InfoItem label="DROPOFF LOCATION" value={form.dropoff_location || '-'} />
+                <InfoItem label="TOTAL MILES" value={`${Math.round(result?.route?.distance_miles||0)} miles`} />
+              </div>
+            </div>
+            <div className="rounded-xl border overflow-hidden">
+              <div className="px-4 py-3 bg-navy-800 text-white font-semibold">DAILY LOG - DAY {log.day} ({log.date})</div>
+              <div className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <MiniStat label="DRIVING" value={`${driving}h`} helper="11h limit" color="text-green-600" />
+                <MiniStat label="ON DUTY" value={`${onduty}h`} helper="14h limit" />
+                <MiniStat label="OFF DUTY" value={`${offduty}h`} helper="min 10h" color="text-red-500" />
+              </div>
+              <div className="px-4 pb-4">
+                {log.svg_data_uri ? (
+                  <img src={log.svg_data_uri} alt={`HOS log day ${log.day}`} className="w-full rounded border" />
+                ) : null}
+              </div>
+              <div className="px-4 pb-4">
+                <div className="text-sm text-textSecondary mb-2">DETAILED TIMESTAMPS</div>
+                <div className="space-y-2">
+                  {(log.segments||[]).map((s, i) => {
+                    const fmt = (m)=>`${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`
+                    const color = s.status==='DRIVING'?'bg-green-500':(s.status==='ON_DUTY'?'bg-cyan-500':'bg-rose-500')
+                    return (
+                      <div key={i} className="flex items-center justify-between border rounded-lg px-3 py-2 bg-white">
+                        <div className="flex items-center gap-2"><span className={`w-2 h-2 rounded-full ${color}`}></span><span className="font-semibold">{s.status.replace('_',' ')}</span></div>
+                        <div className="text-sm font-mono">{fmt(s.start_minute)} — {fmt(s.end_minute)} <span className="opacity-60">(Duration: {((s.end_minute-s.start_minute)/60).toFixed(1)}h)</span></div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
   const handleSlider = (e) => {
     const v = Number(e.target.value)
     setForm((f) => ({ ...f, current_cycle_used_hours: v }))
@@ -92,6 +179,19 @@ function MiniStat({ label, value, helper, color }) {
     if (!result?.route?.polyline?.length) return []
     return result.route.polyline.map(([lng, lat]) => [lat, lng]) // ensure [lat, lng]
   }, [result])
+
+  const startLatLng = useMemo(() => (polyline.length ? polyline[0] : null), [polyline])
+  const endLatLng = useMemo(() => (polyline.length ? polyline[polyline.length-1] : null), [polyline])
+
+  function bearingDeg(a, b){
+    const toRad = d => d * Math.PI/180
+    const toDeg = r => r * 180/Math.PI
+    const [lat1, lon1] = a
+    const [lat2, lon2] = b
+    const y = Math.sin(toRad(lon2-lon1)) * Math.cos(toRad(lat2))
+    const x = Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.cos(toRad(lon2-lon1)) + Math.sin(toRad(lat1))*Math.sin(toRad(lat2))
+    return (toDeg(Math.atan2(y, x)) + 360) % 360
+  }
 
   const arrivalInfo = useMemo(() => {
     const drop = (result?.route?.stops || []).find(s => s?.type === 'DROPOFF')
@@ -182,6 +282,26 @@ function MiniStat({ label, value, helper, color }) {
                     <>
                       <FitToPolyline positions={polyline} />
                       <Polyline positions={polyline} pathOptions={{ color: '#00A2FF', weight: 5 }} />
+                      {/* Direction arrows along the route */}
+                      {polyline.length > 1 && polyline.filter((_,i)=> i%25===0 && i<polyline.length-1).map((p, i)=>{
+                        const q = polyline[Math.min(polyline.length-1, (i*25)+1)]
+                        const deg = bearingDeg(p, q)
+                        const html = `<span style="display:inline-block;transform: rotate(${deg}deg);color:#0ea5e9;font-size:14px">➤</span>`
+                        return (
+                          <Marker key={`arr-${i}`} position={p} icon={L.divIcon({className:'dir-arrow', html, iconSize:[14,14], iconAnchor:[7,7]})} />
+                        )
+                      })}
+                      {/* Start / End truck markers */}
+                      {startLatLng && (
+                        <Marker position={startLatLng} icon={L.divIcon({className:'truck-start', html:'<div style="font-size:18px">🚚</div>', iconSize:[18,18], iconAnchor:[9,9]})}>
+                          <Popup>Start</Popup>
+                        </Marker>
+                      )}
+                      {endLatLng && (
+                        <Marker position={endLatLng} icon={L.divIcon({className:'truck-end', html:'<div style="font-size:18px">🏁</div>', iconSize:[18,18], iconAnchor:[9,9]})}>
+                          <Popup>End</Popup>
+                        </Marker>
+                      )}
                     </>
                   )}
                 {(result?.route?.stops || []).filter(s => s && s.lat != null && s.lng != null).map((s, idx) => (
@@ -234,7 +354,7 @@ function MiniStat({ label, value, helper, color }) {
                           <div className="text-white/80 text-sm">{log.date}</div>
                         </div>
                         <div className="flex items-center gap-2">
-                          <span className="text-xs bg-green-600/90 px-2 py-0.5 rounded-full">COMPLIANT</span>
+                          <span className={`text-xs px-2 py-0.5 rounded-full ${log.compliant ? 'bg-green-600/90' : 'bg-yellow-500/90'}`}>{log.compliant ? 'COMPLIANT' : 'REVIEW'}</span>
                           {log.pdf_url && (
                             <a className="text-xs bg-white/10 hover:bg-white/20 px-2 py-1 rounded border border-white/20" href={log.pdf_url} download={`hos-log-day-${log.day}.pdf`}>EXPORT</a>
                           )}

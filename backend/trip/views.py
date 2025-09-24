@@ -7,6 +7,7 @@ from datetime import datetime, timezone, timedelta
 from .services import ors
 from .services import osrm
 from .services.hos_engine import HOSEngine, Stop
+from .services import poi
 
 
 @api_view(["POST"])
@@ -142,21 +143,64 @@ def plan_trip(request):
 
     # Merge engine fuel stops with basic stops
     for st in sim.stops:
+        label = st.label
+        lat = st.lat
+        lng = st.lng
+        # Try to snap to a real-world POI for FUEL/BREAK
+        try:
+            if st.type == "FUEL" and lat is not None and lng is not None:
+                q = poi.find_nearby_poi(lat, lng, kind="fuel", radius_m=7000)
+                if q:
+                    label = q.get("name") or label or "Fuel"
+                    lat = q.get("lat", lat)
+                    lng = q.get("lng", lng)
+            if st.type == "BREAK" and lat is not None and lng is not None:
+                q = poi.find_nearby_poi(lat, lng, kind="rest", radius_m=10000)
+                if q:
+                    label = q.get("name") or label or "Rest Area"
+                    lat = q.get("lat", lat)
+                    lng = q.get("lng", lng)
+        except Exception:
+            pass
         stops.append({
             "type": st.type,
             "at": (st.at.isoformat() if isinstance(st.at, datetime) else str(st.at)),
             "duration_minutes": st.duration_minutes,
-            "lat": st.lat,
-            "lng": st.lng,
-            "label": st.label,
+            "lat": lat,
+            "lng": lng,
+            "label": label,
         })
 
-    # Shape logs for frontend with SVG preview and downloadable PDF (data URI placeholder)
+    # Shape logs for frontend with SVG preview and downloadable PDF, and group stops per day for PDFs
     logs_out = []
     for i, dlog in enumerate(sim.logs, start=1):
         svg = HOSEngine.render_log_svg(dlog)
         svg_uri = HOSEngine.svg_to_data_uri(svg)
-        pdf_bytes = HOSEngine.render_log_pdf_bytes(dlog)
+        # Collect stops that fall on this date
+        day_stops = []
+        for st in sim.stops:
+            at = getattr(st, 'at', None)
+            try:
+                if at and at.date().isoformat() == dlog.date:
+                    day_stops.append(st)
+            except Exception:
+                pass
+        # Add pickup/dropoff if on this day
+        try:
+            from datetime import datetime as _dt
+            for raw in stops:
+                t = raw.get('at')
+                if t:
+                    try:
+                        dt = _dt.fromisoformat(t)
+                        if dt.date().isoformat() == dlog.date:
+                            day_stops.append(Stop(type=raw.get('type','STOP'), at=dt, duration_minutes=raw.get('duration_minutes'), lat=raw.get('lat'), lng=raw.get('lng'), label=raw.get('label')))
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+
+        pdf_bytes = HOSEngine.render_log_pdf_bytes(dlog, stops_for_day=day_stops)
         pdf_uri = HOSEngine.pdf_data_uri(pdf_bytes)
         logs_out.append({
             "day": i,
@@ -177,5 +221,6 @@ def plan_trip(request):
         "logs": logs_out,
         "meta": {
             "message": "OK",
+            "start_datetime": start_dt.isoformat(),
         }
     })
