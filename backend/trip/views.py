@@ -3,6 +3,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from django.conf import settings
 from datetime import datetime, timezone, timedelta
+import uuid
 
 from .services import ors
 from .services import osrm
@@ -12,17 +13,7 @@ from .services import poi
 
 @api_view(["POST"])
 def plan_trip(request):
-    """
-    Stub endpoint for trip planning.
-    Expected JSON:
-    {
-      "current_location": "City, ST" | {"lat": float, "lng": float},
-      "pickup_location": "City, ST" | {"lat": float, "lng": float},
-      "dropoff_location": "City, ST" | {"lat": float, "lng": float},
-      "current_cycle_used_hours": number,
-      "start_datetime": ISO8601 string (optional)
-    }
-    """
+   
     data = request.data or {}
     required = [
         "current_location",
@@ -171,6 +162,22 @@ def plan_trip(request):
             "label": label,
         })
 
+    # Prepare trip metadata for PDF/report
+    doc_id = f"HOS-{uuid.uuid4().hex[:12].upper()}"
+    generated_at_dt = datetime.now(timezone.utc)
+    meta_common = {
+        "document_id": doc_id,
+        "generated_at": generated_at_dt.isoformat(),
+        "generated_at_human": generated_at_dt.astimezone().strftime('%A, %B %d, %Y'),
+        "start_datetime": start_dt.isoformat(),
+        "start_datetime_human": start_dt.astimezone().strftime('%A, %B %d, %Y at %I:%M %p'),
+        "current_location": c_label or (str(current) if isinstance(current, str) else str(current)),
+        "pickup_location": p_label or (str(pickup) if isinstance(pickup, str) else str(pickup)),
+        "dropoff_location": d_label or (str(dropoff) if isinstance(dropoff, str) else str(dropoff)),
+        "distance_miles": distance_miles,
+        "current_cycle_used_hours": cycle_used,
+    }
+
     # Shape logs for frontend with SVG preview and downloadable PDF, and group stops per day for PDFs
     logs_out = []
     for i, dlog in enumerate(sim.logs, start=1):
@@ -200,14 +207,11 @@ def plan_trip(request):
         except Exception:
             pass
 
-        pdf_bytes = HOSEngine.render_log_pdf_bytes(dlog, stops_for_day=day_stops)
-        pdf_uri = HOSEngine.pdf_data_uri(pdf_bytes)
         logs_out.append({
             "day": i,
             "date": dlog.date,
             "segments": dlog.segments,
             "svg_data_uri": svg_uri,
-            "pdf_url": pdf_uri,
             "compliant": bool(getattr(dlog, "compliant", True)),
         })
 
@@ -222,5 +226,12 @@ def plan_trip(request):
         "meta": {
             "message": "OK",
             "start_datetime": start_dt.isoformat(),
+            "document_id": doc_id,
+            "generated_at": meta_common["generated_at"],
+            "current_location": meta_common["current_location"],
+            "pickup_location": meta_common["pickup_location"],
+            "dropoff_location": meta_common["dropoff_location"],
+            "distance_miles": distance_miles,
+            "current_cycle_used_hours": cycle_used,
         }
     })

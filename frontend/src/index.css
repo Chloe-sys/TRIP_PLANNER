@@ -2,6 +2,31 @@
 @tailwind components;
 @tailwind utilities;
 
+/* HOS Trip Planner Theme (from spec) */
+@import url('https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700;900&display=swap');
+
+:root {
+  --hos-navy: #001F3F;
+  --hos-cyan: #00BFFF;
+  --hos-light-blue: #ADD8E6;
+  --hos-white: #FFFFFF;
+  --hos-gray: #A9A9A9;
+  --hos-success: #28A745;
+  --hos-danger: #DC3545;
+}
+
+html, body, #root {
+  font-family: 'Roboto', ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+}
+
+/* Utility accents to approximate provided design */
+.bg-navy-900 { background-color: var(--hos-navy); }
+.bg-navy-800 { background-color: #0B2344; }
+.text-primary { color: var(--hos-cyan); }
+.bg-primary { background-color: var(--hos-cyan); }
+.border-hos { border-color: var(--hos-light-blue); }
+.shadow-soft { box-shadow: 0 8px 30px rgba(0,0,0,0.08); }
+
 html, body, #root { height: 100%; }
 
 /* Leaflet map container height utility is controlled inline in App.jsx */

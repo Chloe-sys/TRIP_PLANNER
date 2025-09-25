@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useMemo, useState, useRef, useEffect } from 'react'
 import axios from 'axios'
 import DatePicker from 'react-datepicker'
 import 'react-datepicker/dist/react-datepicker.css'
@@ -6,6 +6,9 @@ import { MapContainer, TileLayer, Polyline, Marker, Popup, useMap } from 'react-
 import 'leaflet/dist/leaflet.css'
 import { Toaster, toast } from 'react-hot-toast'
 import L from 'leaflet'
+import ReportPreview from './components/ReportPreview'
+import html2canvas from 'html2canvas'
+import { jsPDF } from 'jspdf'
 
 // Fix default Leaflet marker icons in Vite
 import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png'
@@ -30,113 +33,234 @@ export default function App() {
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState(null)
   const [activeTab, setActiveTab] = useState('map') // 'map' | 'logs'
+  const [exportLog, setExportLog] = useState(null)
+  // Hidden direct-export renderer state
+  const [directExportLog, setDirectExportLog] = useState(null)
+  const hiddenRef = useRef(null)
 
   const handleChange = (e) => {
     const { name, value } = e.target
     setForm((f) => ({ ...f, [name]: value }))
   }
 
-function hoursFromSegments(segments, status) {
-  if (!segments) return 0
-  return segments.filter(s => s.status === status).reduce((acc, s) => acc + (s.end_minute - s.start_minute)/60, 0)
-}
-
-function MiniStat({ label, value, helper, color }) {
-  return (
-    <div className="p-3 rounded-lg border bg-bgPrimary">
-      <div className="text-xs text-textSecondary">{label}</div>
-      <div className={`text-lg font-semibold ${color || ''}`}>{value}</div>
-      <div className="text-[11px] text-textSecondary">{helper}</div>
-    </div>
-  )
-}
-
-function InfoItem({ label, value }) {
-  return (
-    <div>
-      <div className="text-[11px] text-textSecondary uppercase tracking-wide">{label}</div>
-      <div className="font-semibold mt-0.5">{value}</div>
-    </div>
-  )
-}
-
-function ExportModal({ onClose, log, form, result }) {
-  if (!log) return null
-  const download = () => {
-    if (!log?.pdf_url) return
-    const a = document.createElement('a')
-    a.href = log.pdf_url
-    a.download = `hos-log-day-${log.day}.pdf`
-    a.click()
+  // Render a jsPDF header bar that matches the mock
+  const drawPdfHeader = (pdf, pageW, margin, compliant, meta) => {
+    const headerH = 48
+    // Navy bar
+    pdf.setFillColor(11, 35, 68)
+    pdf.rect(0, 0, pageW, headerH, 'F')
+    // Title
+    pdf.setTextColor(255,255,255)
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(14)
+    pdf.text('HOS COMPLIANCE EXPORT', margin, 30)
+    // Compliance pill
+    const pillW = 98, pillH = 20
+    const pillX = margin + 235
+    const pillY = 18
+    pdf.setFillColor(compliant ? 22 : 250, compliant ? 163 : 173, compliant ? 74 : 53) // green or yellowish
+    if (pdf.roundedRect) {
+      pdf.roundedRect(pillX, pillY, pillW, pillH, 8, 8, 'F')
+    } else {
+      pdf.rect(pillX, pillY, pillW, pillH, 'F')
+    }
+    pdf.setTextColor(255,255,255)
+    pdf.setFontSize(11)
+    pdf.setFont('helvetica', 'bold')
+    pdf.text(compliant ? 'HOS COMPLIANT' : 'REVIEW', pillX + pillW/2, pillY + 14, { align: 'center' })
+    // Right generated and document id
+    const gen = meta?.generated_at ? new Date(meta.generated_at).toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) : ''
+    const doc = meta?.document_id || ''
+    pdf.setTextColor(225,231,239)
+    pdf.setFont('helvetica', 'normal')
+    pdf.setFontSize(10)
+    if (gen) pdf.text(`Generated: ${gen}`, pageW - margin, 18, { align: 'right' })
+    if (doc) pdf.text(`Document ID: ${doc}`, pageW - margin, 32, { align: 'right' })
+    return headerH
   }
-  const printNow = () => {
-    const w = window.open('', '_blank')
-    if (!w) return
-    w.document.write(`<img src='${log.svg_data_uri || ''}' style='width:100%'/>`)
-    w.document.close(); w.focus(); w.print();
+
+  // Export the entire preview as one canvas and paginate with smart avoidance of splitting key blocks
+  const exportNodeToPdf = async (node, filename, compliant, meta) => {
+    const pdf = new jsPDF({ orientation: 'p', unit: 'pt', format: 'letter' })
+    const pageW = pdf.internal.pageSize.getWidth()
+    const pageH = pdf.internal.pageSize.getHeight()
+    const margin = 36
+    const maxW = pageW - margin * 2
+    const headerH = drawPdfHeader(pdf, pageW, margin, compliant, meta)
+    const contentTop = margin + headerH + 8
+    const contentHeightPerPage = pageH - contentTop - margin
+
+    // Ensure white background for capture
+    const prevBg = node.style.backgroundColor
+    node.style.backgroundColor = '#ffffff'
+    const scale = 2
+    const baseRect = node.getBoundingClientRect()
+    const canvas = await html2canvas(node, { scale, useCORS: true, backgroundColor: '#ffffff', windowWidth: node.scrollWidth, windowHeight: node.scrollHeight })
+    node.style.backgroundColor = prevBg
+
+    const imgW = canvas.width
+    const imgH = canvas.height
+    const ratio = maxW / imgW
+    const renderW = maxW
+    const renderH = imgH * ratio
+
+    // Collect ranges (in render units) for blocks we should avoid splitting
+    const blockers = Array.from(node.querySelectorAll('.avoid-page-break')).map(el => {
+      const r = el.getBoundingClientRect()
+      const topPx = (r.top - baseRect.top) * scale // canvas pixel space
+      const bottomPx = (r.bottom - baseRect.top) * scale
+      const top = topPx * ratio // render unit
+      const bottom = bottomPx * ratio
+      return { top, bottom, height: bottom - top }
+    }).filter(b => b.height > 0)
+
+    let remaining = renderH
+    let offsetY = 0
+    let first = true
+    while (remaining > 0) {
+      let sliceH = Math.min(contentHeightPerPage, remaining)
+      // Avoid splitting through any blocker
+      const currentTop = offsetY
+      const currentBottom = offsetY + sliceH
+      // Find first blocker that crosses the boundary
+      const crossing = blockers.find(b => b.top < currentBottom && b.bottom > currentTop && !(b.top >= currentTop && b.bottom <= currentBottom))
+      if (crossing) {
+        const roomAbove = Math.max(0, crossing.top - currentTop - 8)
+        if (roomAbove >= 100) {
+          sliceH = roomAbove // finish before the block so it starts on next page
+        } else if (crossing.height <= contentHeightPerPage) {
+          // Move whole block to next page: output nothing on this page
+          sliceH = Math.max(0, roomAbove)
+        }
+      }
+
+      // If sliceH is too tiny (e.g., because we deferred a whole block), push to next page
+      if (sliceH < 40 && remaining > 40) {
+        if (!first) {
+          pdf.addPage()
+          drawPdfHeader(pdf, pageW, margin, compliant, meta)
+        }
+        offsetY += sliceH
+        remaining -= sliceH
+        first = false
+        continue
+      }
+
+      const sY = offsetY / ratio
+      const sH = sliceH / ratio
+      const pageCanvas = document.createElement('canvas')
+      pageCanvas.width = imgW
+      pageCanvas.height = sH
+      const ctx = pageCanvas.getContext('2d')
+      ctx.drawImage(canvas, 0, sY, imgW, sH, 0, 0, imgW, sH)
+      const pageImg = pageCanvas.toDataURL('image/png')
+
+      if (!first) {
+        pdf.addPage()
+        drawPdfHeader(pdf, pageW, margin, compliant, meta)
+      }
+      pdf.addImage(pageImg, 'PNG', margin, contentTop, renderW, sliceH, undefined, 'FAST')
+
+      remaining -= sliceH
+      offsetY += sliceH
+      first = false
+    }
+
+    pdf.save(filename)
   }
-  const driving = hoursFromSegments(log.segments,'DRIVING').toFixed(1)
-  const onduty = (hoursFromSegments(log.segments,'DRIVING')+hoursFromSegments(log.segments,'ON_DUTY')).toFixed(1)
-  const offduty = hoursFromSegments(log.segments,'OFF_DUTY').toFixed(1)
-  return (
-    <div className="fixed inset-0 z-50">
-      <div className="absolute inset-0 bg-black/50" onClick={onClose}></div>
-      <div className="absolute inset-x-4 md:inset-x-16 lg:inset-x-32 top-10 bottom-10 bg-white rounded-xl shadow-2xl overflow-hidden flex flex-col">
-        <div className="px-4 py-3 bg-navy-900 text-white flex items-center justify-between">
-          <div className="text-lg font-semibold">HOS COMPLIANCE EXPORT</div>
-          <div className="flex items-center gap-2">
-            <button className="bg-white/10 hover:bg-white/20 px-3 py-1 rounded" onClick={printNow}>PRINT</button>
-            <button className="bg-primary text-white px-3 py-1 rounded" onClick={download}>DOWNLOAD PDF</button>
-            <button className="ml-2 text-white/80 hover:text-white" onClick={onClose}>✕</button>
+
+  // Helper to export a specific log without opening the modal
+  const saveLogAsPdf = (log) => {
+    setDirectExportLog(log)
+  }
+
+  // When directExportLog is set, render hidden ReportPreview and export to PDF
+  useEffect(() => {
+    if (!directExportLog) return
+    const node = hiddenRef.current
+    if (!node) return
+    exportNodeToPdf(node, `HOS-Day-${directExportLog.day}.pdf`, !!directExportLog.compliant, result?.meta)
+      .catch(() => toast.error('Failed to generate PDF'))
+      .finally(() => setDirectExportLog(null))
+  }, [directExportLog])
+
+  function hoursFromSegments(segments, status) {
+    if (!segments) return 0
+    return segments.filter(s => s.status === status).reduce((acc, s) => acc + (s.end_minute - s.start_minute)/60, 0)
+  }
+
+  function MiniStat({ label, value, helper, color }) {
+    return (
+      <div className="p-3 rounded-lg border bg-bgPrimary">
+        <div className="text-xs text-textSecondary">{label}</div>
+        <div className={`text-lg font-semibold ${color || ''}`}>{value}</div>
+        <div className="text-[11px] text-textSecondary">{helper}</div>
+      </div>
+    )
+  }
+
+  function InfoItem({ label, value }) {
+    return (
+      <div>
+        <div className="text-[11px] text-textSecondary uppercase tracking-wide">{label}</div>
+        <div className="font-semibold mt-0.5">{value}</div>
+      </div>
+    )
+  }
+
+  function ExportModal({ onClose, log, form, result }) {
+    if (!log) return null
+    const previewRef = useRef(null)
+    const download = async () => {
+      // Render the preview DOM to a PDF so the PDF matches the preview exactly
+      const node = previewRef.current
+      if (!node) return
+      const tId = toast.loading('Generating PDF...')
+      try {
+        await exportNodeToPdf(node, `HOS-Day-${log.day}.pdf`, !!log.compliant, result?.meta)
+        toast.success('PDF downloaded')
+      } catch (e) {
+        console.error(e)
+        toast.error('Failed to generate PDF')
+      } finally {
+        toast.dismiss(tId)
+      }
+    }
+    const printNow = () => {
+      const w = window.open('', '_blank')
+      if (!w) return
+      w.document.write(`<img src='${log.svg_data_uri || ''}' style='width:100%'/>`)
+      w.document.close(); w.focus(); w.print();
+    }
+    const driving = hoursFromSegments(log.segments,'DRIVING').toFixed(1)
+    const onduty = (hoursFromSegments(log.segments,'DRIVING')+hoursFromSegments(log.segments,'ON_DUTY')).toFixed(1)
+    const offduty = hoursFromSegments(log.segments,'OFF_DUTY').toFixed(1)
+    return (
+      <div className="fixed inset-0 z-50">
+        <div className="absolute inset-0 bg-black/50" onClick={onClose}></div>
+        <div className="absolute inset-x-4 md:inset-x-16 lg:inset-x-32 top-10 bottom-10 bg-white rounded-xl shadow-2xl overflow-hidden flex flex-col">
+          <div className="px-4 py-3 bg-navy-900 text-white flex items-center justify-between">
+            <div className="flex items-center gap-4">
+              <div className="text-lg font-semibold">HOS COMPLIANCE EXPORT</div>
+              <span className={`text-xs px-2 py-0.5 rounded-full ${log.compliant ? 'bg-green-600/90' : 'bg-yellow-500/90'}`}>{log.compliant ? 'HOS COMPLIANT' : 'REVIEW'}</span>
+            </div>
+            <div className="flex items-center gap-4">
+              <div className="hidden md:block text-xs text-white/80 text-right">
+                <div>Generated: {result?.meta?.generated_at ? new Date(result.meta.generated_at).toLocaleDateString(undefined, { weekday:'long', month:'long', day:'numeric', year:'numeric' }) : '—'}</div>
+                <div className="opacity-80">Document ID: {result?.meta?.document_id || '—'}</div>
+              </div>
+              <button className="bg-white/10 hover:bg-white/20 px-3 py-1 rounded" onClick={printNow}>PRINT</button>
+              <button className="bg-primary text-white px-3 py-1 rounded" onClick={download}>DOWNLOAD PDF</button>
+              <button className="ml-2 text-white/80 hover:text-white" onClick={onClose}>✕</button>
+            </div>
           </div>
-        </div>
-        <div className="flex-1 overflow-auto p-4 bg-slate-50">
-          <div className="max-w-5xl mx-auto space-y-6">
-            <div className="rounded-xl border overflow-hidden">
-              <div className="px-4 py-3 bg-navy-800 text-white font-semibold">TRIP INFORMATION</div>
-              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4 p-4">
-                <InfoItem label="CURRENT LOCATION" value={form.current_location || '-'} />
-                <InfoItem label="TRIP START DATE/TIME" value={result?.meta?.start_datetime || '—'} />
-                <InfoItem label="PICKUP LOCATION" value={form.pickup_location || '-'} />
-                <InfoItem label="CURRENT CYCLE HOURS" value={`${Number(form.current_cycle_used_hours||0)} hours`} />
-                <InfoItem label="DROPOFF LOCATION" value={form.dropoff_location || '-'} />
-                <InfoItem label="TOTAL MILES" value={`${Math.round(result?.route?.distance_miles||0)} miles`} />
-              </div>
-            </div>
-            <div className="rounded-xl border overflow-hidden">
-              <div className="px-4 py-3 bg-navy-800 text-white font-semibold">DAILY LOG - DAY {log.day} ({log.date})</div>
-              <div className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <MiniStat label="DRIVING" value={`${driving}h`} helper="11h limit" color="text-green-600" />
-                <MiniStat label="ON DUTY" value={`${onduty}h`} helper="14h limit" />
-                <MiniStat label="OFF DUTY" value={`${offduty}h`} helper="min 10h" color="text-red-500" />
-              </div>
-              <div className="px-4 pb-4">
-                {log.svg_data_uri ? (
-                  <img src={log.svg_data_uri} alt={`HOS log day ${log.day}`} className="w-full rounded border" />
-                ) : null}
-              </div>
-              <div className="px-4 pb-4">
-                <div className="text-sm text-textSecondary mb-2">DETAILED TIMESTAMPS</div>
-                <div className="space-y-2">
-                  {(log.segments||[]).map((s, i) => {
-                    const fmt = (m)=>`${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`
-                    const color = s.status==='DRIVING'?'bg-green-500':(s.status==='ON_DUTY'?'bg-cyan-500':'bg-rose-500')
-                    return (
-                      <div key={i} className="flex items-center justify-between border rounded-lg px-3 py-2 bg-white">
-                        <div className="flex items-center gap-2"><span className={`w-2 h-2 rounded-full ${color}`}></span><span className="font-semibold">{s.status.replace('_',' ')}</span></div>
-                        <div className="text-sm font-mono">{fmt(s.start_minute)} — {fmt(s.end_minute)} <span className="opacity-60">(Duration: {((s.end_minute-s.start_minute)/60).toFixed(1)}h)</span></div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            </div>
+          <div className="flex-1 overflow-auto p-4 bg-slate-50">
+            <ReportPreview ref={previewRef} log={log} form={form} result={result} />
           </div>
         </div>
       </div>
-    </div>
-  )
-}
+    )
+  }
 
   const handleSlider = (e) => {
     const v = Number(e.target.value)
@@ -153,26 +277,35 @@ function ExportModal({ onClose, log, form, result }) {
     e.preventDefault()
     setLoading(true)
     setResult(null)
-    const id = toast.loading('Planning trip…')
-    try {
-      const payload = {
-        current_location: form.current_location,
-        pickup_location: form.pickup_location,
-        dropoff_location: form.dropoff_location,
-        current_cycle_used_hours: Number(form.current_cycle_used_hours || 0),
+    const plan = async () => {
+      setLoading(true)
+      try {
+        const payload = {
+          current_location: form.current_location,
+          pickup_location: form.pickup_location,
+          dropoff_location: form.dropoff_location,
+          current_cycle_used_hours: Number(form.current_cycle_used_hours||0),
+          start_datetime: form.start_datetime ? new Date(form.start_datetime).toISOString() : null,
+        }
+        const res = await axios.post(`${API_BASE}/api/plan-trip`, payload)
+        setResult(res.data)
+        setActiveTab('logs')
+        toast.success('Plan generated')
+      } catch (err) {
+        console.error(err)
+        const status = err?.response?.status
+        const detail = err?.response?.data?.detail || ''
+        const isInvalidCity = status === 400 || status === 422 || /invalid\s*city|geocod|not\s*found|unable\s*to\s*locate/i.test(detail + ' ' + (err?.message || ''))
+        if (isInvalidCity) {
+          toast.error('Invalid city. Please check your Current, Pickup, and Dropoff locations.')
+        } else {
+          toast.error('Failed to plan trip. Please try again.')
+        }
+      } finally {
+        setLoading(false)
       }
-      if (form.start_datetime) {
-        payload.start_datetime = form.start_datetime.toISOString()
-      }
-      const { data } = await axios.post(`${API_BASE}/api/plan-trip`, payload)
-      setResult(data)
-      setActiveTab('logs')
-      toast.success('Trip planned successfully', { id })
-    } catch (err) {
-      toast.error(err?.response?.data?.error || err.message, { id })
-    } finally {
-      setLoading(false)
     }
+    plan()
   }
 
   const polyline = useMemo(() => {
@@ -304,18 +437,18 @@ function ExportModal({ onClose, log, form, result }) {
                       )}
                     </>
                   )}
-                {(result?.route?.stops || []).filter(s => s && s.lat != null && s.lng != null).map((s, idx) => (
-                  <Marker key={idx} position={[s.lat, s.lng]}>
-                    <Popup>
-                      <div className="text-sm">
-                        <div className="font-semibold">{s.type}</div>
-                        {s.label && <div>{s.label}</div>}
-                        {s.at && <div>At: {new Date(s.at).toLocaleString()}</div>}
-                        {s.duration_minutes && <div>Duration: {s.duration_minutes} min</div>}
-                      </div>
-                    </Popup>
-                  </Marker>
-                ))}
+                  {(result?.route?.stops || []).filter(s => s && s.lat != null && s.lng != null).map((s, idx) => (
+                    <Marker key={idx} position={[s.lat, s.lng]}>
+                      <Popup>
+                        <div className="text-sm">
+                          <div className="font-semibold">{s.type}</div>
+                          {s.label && <div>{s.label}</div>}
+                          {s.at && <div>At: {new Date(s.at).toLocaleString()}</div>}
+                          {s.duration_minutes && <div>Duration: {s.duration_minutes} min</div>}
+                        </div>
+                      </Popup>
+                    </Marker>
+                  ))}
                 </MapContainer>
                 {/* Top-right compliance badge */}
                 {result && (
@@ -355,9 +488,20 @@ function ExportModal({ onClose, log, form, result }) {
                         </div>
                         <div className="flex items-center gap-2">
                           <span className={`text-xs px-2 py-0.5 rounded-full ${log.compliant ? 'bg-green-600/90' : 'bg-yellow-500/90'}`}>{log.compliant ? 'COMPLIANT' : 'REVIEW'}</span>
-                          {log.pdf_url && (
-                            <a className="text-xs bg-white/10 hover:bg-white/20 px-2 py-1 rounded border border-white/20" href={log.pdf_url} download={`hos-log-day-${log.day}.pdf`}>EXPORT</a>
-                          )}
+                          <button
+                            type="button"
+                            className="text-xs bg-white/10 hover:bg-white/20 px-2 py-1 rounded border border-white/20"
+                            onClick={() => setExportLog(log)}
+                          >
+                            REPORT PREVIEW
+                          </button>
+                          <button
+                            type="button"
+                            className="text-xs bg-white text-slate-900 border border-white/40 hover:bg-slate-100 px-2 py-1 rounded font-semibold"
+                            onClick={() => saveLogAsPdf(log)}
+                          >
+                            SAVE AS PDF
+                          </button>
                         </div>
                       </div>
                       <div className="p-4">
@@ -388,21 +532,16 @@ function ExportModal({ onClose, log, form, result }) {
           </div>
         </section>
       </main>
-      {/* Simple footer to align with mock */}
-      <footer className="bg-navy-900 text-white px-6 py-4 mt-6">
-        <div className="max-w-6xl mx-auto flex items-center justify-between text-sm">
-          <div>
-            <span className="opacity-80">Powered by AI | Built with </span>
-            <span className="font-semibold">Django</span>
-            <span className="opacity-80"> + </span>
-            <span className="font-semibold">React</span>
-          </div>
-          <div className="flex items-center gap-4">
-            <a href="https://www.fmcsa.dot.gov/regulations/hours-service/summary-hours-service-regulations" target="_blank" rel="noreferrer" className="hover:text-primary">FMCSA Guide</a>
-            <button type="button" onClick={reset} className="px-3 py-1 rounded bg-primary">Reset Trip</button>
-          </div>
+      {exportLog && (
+        <ExportModal onClose={() => setExportLog(null)} log={exportLog} form={form} result={result} />
+      )}
+
+      {/* Hidden renderer for direct PDF export (off-screen) */}
+      {directExportLog && (
+        <div style={{ position: 'absolute', left: -99999, top: 0 }}>
+          <ReportPreview ref={hiddenRef} log={directExportLog} form={form} result={result} />
         </div>
-      </footer>
+      )}
     </div>
   )
 }
