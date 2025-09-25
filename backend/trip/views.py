@@ -1,6 +1,7 @@
-from rest_framework.decorators import api_view
+from rest_framework.decorators import api_view, parser_classes
 from rest_framework.response import Response
 from rest_framework import status
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.conf import settings
 from datetime import datetime, timezone, timedelta
 import uuid
@@ -8,7 +9,10 @@ import uuid
 from .services import ors
 from .services import osrm
 from .services.hos_engine import HOSEngine, Stop
+from .models import Trip as TripModel, Stop as TripStop, DayLog as DayLogModel, Segment as SegmentModel
 from .services import poi
+from django.db.models import Q
+import base64
 
 
 @api_view(["POST"])
@@ -178,6 +182,57 @@ def plan_trip(request):
         "current_cycle_used_hours": cycle_used,
     }
 
+    # Persist the trip to database
+    try:
+        trip_obj = TripModel.objects.create(
+            document_id=doc_id,
+            generated_at=generated_at_dt,
+            start_datetime=start_dt,
+            current_location_text=c_label or (str(current) if isinstance(current, str) else str(current)),
+            pickup_location_text=p_label or (str(pickup) if isinstance(pickup, str) else str(pickup)),
+            dropoff_location_text=d_label or (str(dropoff) if isinstance(dropoff, str) else str(dropoff)),
+            distance_miles=distance_miles,
+            duration_hours=duration_hours,
+            cycle_used_hours=cycle_used,
+        )
+        # Persist stops
+        bulk_stops = []
+        for s in stops:
+            try:
+                bulk_stops.append(TripStop(
+                    trip=trip_obj,
+                    type=str(s.get('type','STOP')),
+                    at=datetime.fromisoformat(s.get('at').replace('Z','+00:00')) if s.get('at') else generated_at_dt,
+                    duration_minutes=s.get('duration_minutes'),
+                    label=s.get('label'),
+                    lat=s.get('lat'),
+                    lng=s.get('lng'),
+                ))
+            except Exception:
+                continue
+        if bulk_stops:
+            TripStop.objects.bulk_create(bulk_stops, batch_size=100)
+        # Persist day logs and segments
+        for i, dlog in enumerate(sim.logs, start=1):
+            dlog_obj = DayLogModel.objects.create(
+                trip=trip_obj,
+                day_index=i,
+                date=dlog.date,
+                total_driving_hours=getattr(dlog, 'total_driving_hours', 0.0),
+                total_on_duty_hours=getattr(dlog, 'total_on_duty_hours', 0.0),
+                compliant=bool(getattr(dlog, 'compliant', True)),
+                svg_data_uri=HOSEngine.svg_to_data_uri(HOSEngine.render_log_svg(dlog)),
+            )
+            seg_objs = [
+                SegmentModel(day_log=dlog_obj, start_minute=s.get('start_minute'), end_minute=s.get('end_minute'), status=s.get('status'))
+                for s in (dlog.segments or [])
+            ]
+            if seg_objs:
+                SegmentModel.objects.bulk_create(seg_objs, batch_size=200)
+    except Exception:
+        # DB persistence should not block response; continue gracefully
+        pass
+
     # Shape logs for frontend with SVG preview and downloadable PDF, and group stops per day for PDFs
     logs_out = []
     for i, dlog in enumerate(sim.logs, start=1):
@@ -235,3 +290,139 @@ def plan_trip(request):
             "current_cycle_used_hours": cycle_used,
         }
     })
+
+
+@api_view(["GET"])
+def list_trips(request):
+    """Paginated list of trips with optional filters.
+    Query params:
+      - q: text search across location texts and document_id
+      - compliant: true/false to filter trips that have all logs compliant or not
+      - page, page_size: pagination controls (defaults 1, 10)
+    """
+    q = request.query_params.get('q', '').strip()
+    compliant = request.query_params.get('compliant')
+    page = max(1, int(request.query_params.get('page', 1) or 1))
+    page_size = max(1, min(50, int(request.query_params.get('page_size', 10) or 10)))
+
+    qs = TripModel.objects.all().order_by('-generated_at')
+    if q:
+        qs = qs.filter(
+            Q(document_id__icontains=q) |
+            Q(current_location_text__icontains=q) |
+            Q(pickup_location_text__icontains=q) |
+            Q(dropoff_location_text__icontains=q)
+        )
+    if compliant in ("true", "false"):
+        want = compliant == "true"
+        qs = qs.filter(logs__compliant=want).distinct()
+
+    total = qs.count()
+    start = (page - 1) * page_size
+    end = start + page_size
+    items = []
+    for t in qs[start:end]:
+        items.append({
+            "document_id": t.document_id,
+            "generated_at": t.generated_at.isoformat(),
+            "start_datetime": t.start_datetime.isoformat(),
+            "current_location": t.current_location_text,
+            "pickup_location": t.pickup_location_text,
+            "dropoff_location": t.dropoff_location_text,
+            "distance_miles": t.distance_miles,
+            "duration_hours": t.duration_hours,
+            "cycle_used_hours": t.cycle_used_hours,
+            "has_pdf": bool(t.pdf_bytes),
+            "logs_count": t.logs.count(),
+            "all_compliant": t.logs.filter(compliant=False).count() == 0,
+        })
+    return Response({
+        "count": total,
+        "page": page,
+        "page_size": page_size,
+        "results": items,
+    })
+
+
+@api_view(["GET"])
+def trip_detail(request, document_id: str):
+    """Return full trip details including stops, logs, segments, and optional PDF as data URI when requested.
+    Query param: include_pdf=true to embed base64 data URI.
+    """
+    try:
+        t = TripModel.objects.get(document_id=document_id)
+    except TripModel.DoesNotExist:
+        return Response({"error": "Trip not found"}, status=404)
+
+    include_pdf = request.query_params.get('include_pdf') == 'true'
+    data = {
+        "document_id": t.document_id,
+        "generated_at": t.generated_at.isoformat(),
+        "start_datetime": t.start_datetime.isoformat(),
+        "current_location": t.current_location_text,
+        "pickup_location": t.pickup_location_text,
+        "dropoff_location": t.dropoff_location_text,
+        "distance_miles": t.distance_miles,
+        "duration_hours": t.duration_hours,
+        "cycle_used_hours": t.cycle_used_hours,
+        "stops": [
+            {
+                "type": s.type,
+                "at": s.at.isoformat(),
+                "duration_minutes": s.duration_minutes,
+                "label": s.label,
+                "lat": float(s.lat) if s.lat is not None else None,
+                "lng": float(s.lng) if s.lng is not None else None,
+            } for s in t.stops.all()
+        ],
+        "logs": [
+            {
+                "day": dl.day_index,
+                "date": dl.date,
+                "total_driving_hours": dl.total_driving_hours,
+                "total_on_duty_hours": dl.total_on_duty_hours,
+                "compliant": dl.compliant,
+                "svg_data_uri": dl.svg_data_uri,
+                "segments": [
+                    {"start_minute": seg.start_minute, "end_minute": seg.end_minute, "status": seg.status}
+                    for seg in dl.segments.all()
+                ],
+            } for dl in t.logs.all().order_by('day_index')
+        ],
+    }
+    if include_pdf and t.pdf_bytes:
+        b64 = base64.b64encode(bytes(t.pdf_bytes)).decode('ascii')
+        data["pdf_data_uri"] = f"data:application/pdf;base64,{b64}"
+    return Response(data)
+
+
+@api_view(["POST"])
+@parser_classes([MultiPartParser, FormParser, JSONParser])
+def trip_upload_pdf(request, document_id: str):
+    """Upload a PDF for a trip and store it in the DB. Accepts either multipart file `file` or JSON with `pdf_data_uri`."""
+    try:
+        t = TripModel.objects.get(document_id=document_id)
+    except TripModel.DoesNotExist:
+        return Response({"error": "Trip not found"}, status=404)
+
+    content = None
+    # multipart file
+    f = request.FILES.get('file')
+    if f:
+        content = f.read()
+    else:
+        # JSON body with pdf_data_uri
+        pdf_data_uri = (request.data or {}).get('pdf_data_uri')
+        if isinstance(pdf_data_uri, str) and pdf_data_uri.startswith('data:application/pdf;base64,'):
+            try:
+                b64 = pdf_data_uri.split(',', 1)[1]
+                content = base64.b64decode(b64)
+            except Exception:
+                return Response({"error": "Invalid pdf_data_uri"}, status=400)
+
+    if not content:
+        return Response({"error": "No PDF provided"}, status=400)
+
+    t.pdf_bytes = content
+    t.save(update_fields=["pdf_bytes"])
+    return Response({"message": "PDF saved", "document_id": t.document_id, "size": len(content)})

@@ -167,6 +167,29 @@ export default function App() {
     }
 
     pdf.save(filename)
+    return pdf
+  }
+
+  const uploadPdfToBackend = async (documentId, pdf) => {
+    try {
+      if (!documentId || !pdf) return
+      const ab = pdf.output('arraybuffer')
+      const b = new Blob([ab], { type: 'application/pdf' })
+      // Convert to data URI base64 for JSON upload for simplicity
+      const buf = await b.arrayBuffer()
+      let binary = ''
+      const bytes = new Uint8Array(buf)
+      const chunk = 0x8000
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk))
+      }
+      const b64 = btoa(binary)
+      const dataUri = `data:application/pdf;base64,${b64}`
+      await axios.post(`${API_BASE}/api/trips/${encodeURIComponent(documentId)}/pdf`, { pdf_data_uri: dataUri })
+    } catch (e) {
+      // non-blocking; only log
+      console.warn('PDF upload failed', e)
+    }
   }
 
   // Helper to export a specific log without opening the modal
@@ -217,7 +240,9 @@ export default function App() {
       if (!node) return
       const tId = toast.loading('Generating PDF...')
       try {
-        await exportNodeToPdf(node, `HOS-Day-${log.day}.pdf`, !!log.compliant, result?.meta)
+        const pdf = await exportNodeToPdf(node, `HOS-Day-${log.day}.pdf`, !!log.compliant, result?.meta)
+        // Fire-and-forget upload to backend
+        uploadPdfToBackend(result?.meta?.document_id, pdf)
         toast.success('PDF downloaded')
       } catch (e) {
         console.error(e)
