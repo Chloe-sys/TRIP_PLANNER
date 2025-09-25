@@ -7,6 +7,7 @@ import 'leaflet/dist/leaflet.css'
 import { Toaster, toast } from 'react-hot-toast'
 import L from 'leaflet'
 import ReportPreview from './components/ReportPreview'
+import History from './components/History'
 import html2canvas from 'html2canvas'
 import { jsPDF } from 'jspdf'
 
@@ -352,28 +353,22 @@ export default function App() {
   }
 
   const arrivalInfo = useMemo(() => {
-    const drop = (result?.route?.stops || []).find(s => s?.type === 'DROPOFF')
-    return drop ? new Date(drop.at) : null
-  }, [result])
+    if (!result?.route?.duration_hours) return null
+    const start = form.start_datetime ? new Date(form.start_datetime) : new Date()
+    const ms = Number(result.route.duration_hours || 0) * 3600 * 1000
+    return new Date(start.getTime() + ms)
+  }, [form.start_datetime, result])
 
   return (
-    <div className="min-h-screen" style={{ background: 'linear-gradient(135deg, #e6f0ff 0%, #F8F9FA 40%, #ffffff 100%)' }}>
-      <Toaster position="top-right" />
-      <header className="px-6 py-4 bg-navy-900 text-white shadow">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded bg-primary flex items-center justify-center">🚛</div>
-            <div>
-              <h1 className="text-xl font-semibold tracking-wide">HOS TRIP PLANNER</h1>
-              <p className="text-xs opacity-80">Compliant routes, safe drives</p>
-            </div>
-          </div>
-          <nav className="hidden md:flex items-center gap-6 text-sm">
-            <a href="#home" className="hover:text-primary">Home</a>
-            <a href="https://www.fmcsa.dot.gov/regulations/hours-service/summary-hours-service-regulations" target="_blank" rel="noreferrer" className="hover:text-primary">About HOS</a>
-          </nav>
+    <div className="min-h-screen bg-bgPrimary text-textPrimary">
+      {/* Hidden renderer for direct PDF export (off-screen) */}
+      {directExportLog && (
+        <div style={{ position: 'absolute', left: -99999, top: 0 }}>
+          <ReportPreview ref={hiddenRef} log={directExportLog} form={form} result={result} />
         </div>
-      </header>
+      )}
+
+      {/* View toggle and main content wrapper */}
       <div className="max-w-6xl mx-auto px-4 pt-6">
         <div className="inline-flex bg-white border rounded-full shadow-sm overflow-hidden">
           <button onClick={() => setActiveTab('map')} className={`px-4 py-2 text-sm ${activeTab==='map' ? 'bg-primary text-white' : 'text-textSecondary'}`}>MAP VIEW</button>
@@ -430,9 +425,7 @@ export default function App() {
           <div className="h-96">
             {activeTab === 'map' ? (
               <div className="h-full relative">
-                {/* Stylish gradient background overlay */}
                 <div className="absolute inset-0 rounded-none" style={{background: 'linear-gradient(180deg, #0B2344 0%, #0B2344 60%, #007BFF33 100%)'}}></div>
-                {/* subtle grid */}
                 <div className="absolute inset-0 opacity-20" style={{backgroundImage: 'linear-gradient(#ffffff14 1px, transparent 1px), linear-gradient(90deg, #ffffff14 1px, transparent 1px)', backgroundSize: '40px 40px'}}></div>
                 <MapContainer center={[39.5, -98.35]} zoom={4} style={{ height: '100%', width: '100%' }}>
                   <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" attribution="&copy; OpenStreetMap contributors" />
@@ -440,7 +433,6 @@ export default function App() {
                     <>
                       <FitToPolyline positions={polyline} />
                       <Polyline positions={polyline} pathOptions={{ color: '#00A2FF', weight: 5 }} />
-                      {/* Direction arrows along the route */}
                       {polyline.length > 1 && polyline.filter((_,i)=> i%25===0 && i<polyline.length-1).map((p, i)=>{
                         const q = polyline[Math.min(polyline.length-1, (i*25)+1)]
                         const deg = bearingDeg(p, q)
@@ -449,14 +441,13 @@ export default function App() {
                           <Marker key={`arr-${i}`} position={p} icon={L.divIcon({className:'dir-arrow', html, iconSize:[14,14], iconAnchor:[7,7]})} />
                         )
                       })}
-                      {/* Start / End truck markers */}
                       {startLatLng && (
                         <Marker position={startLatLng} icon={L.divIcon({className:'truck-start', html:'<div style="font-size:18px">🚚</div>', iconSize:[18,18], iconAnchor:[9,9]})}>
                           <Popup>Start</Popup>
                         </Marker>
                       )}
                       {endLatLng && (
-                        <Marker position={endLatLng} icon={L.divIcon({className:'truck-end', html:'<div style="font-size:18px">🏁</div>', iconSize:[18,18], iconAnchor:[9,9]})}>
+                        <Marker position={endLatLng} icon={L.divIcon({className:'truck-end', html:'<div style=\"font-size:18px\">🏁</div>', iconSize:[18,18], iconAnchor:[9,9]})}>
                           <Popup>End</Popup>
                         </Marker>
                       )}
@@ -475,13 +466,11 @@ export default function App() {
                     </Marker>
                   ))}
                 </MapContainer>
-                {/* Top-right compliance badge */}
                 {result && (
                   <div className="absolute top-3 right-3 bg-green-500 text-white text-xs font-semibold px-3 py-1 rounded-full shadow">
                     HOS COMPLIANT
                   </div>
                 )}
-                {/* Progress bar & stepper */}
                 {result && (
                   <div className="absolute bottom-4 left-4 right-4">
                     <Stepper stops={result.route?.stops || []} />
@@ -557,14 +546,36 @@ export default function App() {
           </div>
         </section>
       </main>
-      {exportLog && (
-        <ExportModal onClose={() => setExportLog(null)} log={exportLog} form={form} result={result} />
+
+      {/* Floating History toggle */}
+      {activeTab !== 'history' ? (
+        <button
+          type="button"
+          onClick={() => setActiveTab('history')}
+          className="fixed bottom-4 right-4 px-3 py-2 rounded-full bg-navy-800 text-white shadow-lg border border-white/10"
+        >
+          History
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setActiveTab('logs')}
+          className="fixed bottom-4 right-4 px-3 py-2 rounded-full bg-navy-800 text-white shadow-lg border border-white/10"
+        >
+          Close History
+        </button>
       )}
 
-      {/* Hidden renderer for direct PDF export (off-screen) */}
-      {directExportLog && (
-        <div style={{ position: 'absolute', left: -99999, top: 0 }}>
-          <ReportPreview ref={hiddenRef} log={directExportLog} form={form} result={result} />
+      {/* History overlay */}
+      {activeTab === 'history' && (
+        <div className="fixed inset-0 z-40 bg-white overflow-auto">
+          <div className="sticky top-0 z-10 px-4 py-3 bg-navy-900 text-white flex items-center justify-between shadow">
+            <div className="font-semibold">Trip History</div>
+            <div className="flex items-center gap-2">
+              <button className="bg-white/10 hover:bg-white/20 px-3 py-1 rounded" onClick={() => setActiveTab('logs')}>Close</button>
+            </div>
+          </div>
+          <History />
         </div>
       )}
     </div>
