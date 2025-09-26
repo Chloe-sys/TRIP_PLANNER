@@ -105,7 +105,7 @@ export default function App() {
     // Ensure white background for capture
     const prevBg = node.style.backgroundColor
     node.style.backgroundColor = '#ffffff'
-    const scale = 2
+    const scale = 1
     const baseRect = node.getBoundingClientRect()
     const canvas = await html2canvas(node, { scale, useCORS: true, backgroundColor: '#ffffff', windowWidth: node.scrollWidth, windowHeight: node.scrollHeight })
     node.style.backgroundColor = prevBg
@@ -187,6 +187,11 @@ export default function App() {
       if (!documentId || !pdf) return
       const ab = pdf.output('arraybuffer')
       const b = new Blob([ab], { type: 'application/pdf' })
+      // Avoid uploading very large PDFs that could exceed server limits
+      if (b.size > 6 * 1024 * 1024) {
+        console.warn('PDF too large to upload (skipping):', b.size)
+        return
+      }
       // Convert to data URI base64 for JSON upload for simplicity
       const buf = await b.arrayBuffer()
       let binary = ''
