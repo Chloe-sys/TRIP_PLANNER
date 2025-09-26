@@ -4,7 +4,7 @@ import DatePicker from 'react-datepicker'
 import 'react-datepicker/dist/react-datepicker.css'
 import { MapContainer, TileLayer, Polyline, Marker, Popup, Tooltip, useMap } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
-import { Toaster, toast } from 'react-hot-toast'
+import { toast } from 'react-hot-toast'
 import L from 'leaflet'
 import ReportPreview from './components/ReportPreview'
 import History from './components/History'
@@ -234,14 +234,7 @@ export default function App() {
     )
   }
 
-  function InfoItem({ label, value }) {
-    return (
-      <div>
-        <div className="text-[11px] text-textSecondary uppercase tracking-wide">{label}</div>
-        <div className="font-semibold mt-0.5">{value}</div>
-      </div>
-    )
-  }
+  // Removed unused InfoItem component
 
   function ExportModal({ onClose, log, form, result }) {
     if (!log) return null
@@ -386,23 +379,7 @@ export default function App() {
     return null
   }
 
-  // Small visual stepper below map
-  function Stepper({ stops }) {
-    const icons = ['✈️','⛽','🛌','📦','🏁']
-    const items = stops && stops.length ? stops.slice(0,5) : new Array(5).fill(null)
-    return (
-      <div className="w-full bg-white/10 rounded-lg p-3">
-        <div className="flex items-center justify-between">
-          {items.map((s, i) => (
-            <div key={i} className="flex-1 flex items-center">
-              <div className={`w-8 h-8 rounded-full flex items-center justify-center text-white text-sm ${s? 'bg-primary' : 'bg-white/20'}`}>{icons[i%icons.length]}</div>
-              {i < items.length-1 && <div className="flex-1 h-1 mx-2 rounded-full" style={{background: 'linear-gradient(90deg, #00A2FF, #6610F2)'}}></div>}
-            </div>
-          ))}
-        </div>
-      </div>
-    )
-  }
+  // Removed unused Stepper component
 
   return (
     <div className="min-h-screen bg-bgPrimary text-textPrimary">

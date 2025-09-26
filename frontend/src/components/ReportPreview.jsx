@@ -44,7 +44,7 @@ const ReportPreview = forwardRef(function ReportPreview({ log, form, result }, r
         </div>
       </div>
 
-      {/* Daily log */}
+      
       <div className="rounded-xl border overflow-hidden pdf-section">
         <div className="px-4 py-3 bg-navy-800 text-white font-semibold">DAILY LOG - DAY {log.day} ({log.date})</div>
         <div className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">

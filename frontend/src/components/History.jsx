@@ -37,13 +37,7 @@ function DetailModal({ documentId, onClose }) {
     }).finally(() => setLoading(false))
   }, [documentId])
 
-  const downloadStoredPdf = () => {
-    if (!data?.pdf_data_uri) return
-    const a = document.createElement('a')
-    a.href = data.pdf_data_uri
-    a.download = `${data.document_id}.pdf`
-    a.click()
-  }
+  // Removed download button as requested
 
   if (!documentId) return null
   return (
@@ -53,7 +47,6 @@ function DetailModal({ documentId, onClose }) {
         <div className="px-4 py-3 bg-navy-900 text-white flex items-center justify-between">
           <div className="font-semibold">Trip Details — {documentId}</div>
           <div className="flex items-center gap-2">
-            <button className="bg-white/10 hover:bg-white/20 px-3 py-1 rounded" disabled={!data?.pdf_data_uri} onClick={downloadStoredPdf}>Download Stored PDF</button>
             <button className="ml-2 bg-white/10 hover:bg-white/20 px-3 py-1 rounded" onClick={onClose}>✕</button>
           </div>
         </div>
