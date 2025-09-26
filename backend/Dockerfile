@@ -17,7 +17,7 @@ RUN pip install --upgrade pip \
     && pip install -r /tmp/requirements.txt
 
 # Copy application source
-COPY / /app/
+COPY . /app/
 
 # App source (mounted in compose), copy entrypoint
 COPY entrypoint.sh /app/entrypoint.sh
