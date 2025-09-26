@@ -40,12 +40,25 @@ export default function App() {
   // Export queue for user-initiated saves (one-by-one, sequential)
   const [exportQueue, setExportQueue] = useState([])
   const [exporting, setExporting] = useState(false)
+  // Safer default: do not upload PDFs to backend unless user opts-in
+  const [uploadEnabled, setUploadEnabled] = useState(false)
+  // Limit: allow only 2 PDF downloads per computed plan
+  const [downloadedCount, setDownloadedCount] = useState(0)
   const hiddenRef = useRef(null)
 
   const handleChange = (e) => {
     const { name, value } = e.target
     setForm((f) => ({ ...f, [name]: value }))
   }
+
+  // Reset per-plan counters when a new plan (document_id) is computed
+  useEffect(() => {
+    if (!result?.meta?.document_id) return
+    setDownloadedCount(0)
+    setExportQueue([])
+    setExporting(false)
+    setDirectExportLog(null)
+  }, [result?.meta?.document_id])
 
   // Simple stat card used under the map
   function Stat({ label, value, suffix = '', accent }) {
@@ -187,6 +200,7 @@ export default function App() {
 
   const uploadPdfToBackend = async (documentId, pdf) => {
     try {
+      if (!uploadEnabled) return // download-only mode by default
       if (!documentId || !pdf) return
       const ab = pdf.output('arraybuffer')
       const b = new Blob([ab], { type: 'application/pdf' })
@@ -214,6 +228,12 @@ export default function App() {
 
   // Helper to export a specific log without opening the modal
   const saveLogAsPdf = (log) => {
+    // Enforce max 2 downloads per plan
+    const inFlight = (directExportLog ? 1 : 0) + exportQueue.length + downloadedCount
+    if (inFlight >= 2) {
+      toast("You can download up to 2 PDFs per plan. Use Report Preview for the rest.")
+      return
+    }
     // If an export is in progress, enqueue; otherwise start immediately
     if (directExportLog || exporting) {
       setExportQueue((q) => [...q, log])
@@ -231,20 +251,32 @@ export default function App() {
     const tId = toast.loading(`Exporting Day ${directExportLog.day}...`)
     exportNodeToPdf(node, `HOS-Day-${directExportLog.day}.pdf`, !!directExportLog.compliant, result?.meta)
       .then((pdf) => {
-        // Upload to backend with size guard handled inside
-        uploadPdfToBackend(result?.meta?.document_id, pdf)
+        // Upload to backend with size guard handled inside (only if enabled)
+        setDownloadedCount((c) => c + 1)
+        return uploadPdfToBackend(result?.meta?.document_id, pdf)
       })
-      .catch(() => toast.error('Failed to generate PDF'))
+      .catch((e) => {
+        console.warn('PDF export error', e)
+        toast.error('Failed to generate PDF')
+      })
       .finally(() => {
-        toast.dismiss(tId)
-        if (exportQueue.length > 0) {
-          const [next, ...rest] = exportQueue
-          setExportQueue(rest)
-          setDirectExportLog(next)
-        } else {
-          setExporting(false)
-          setDirectExportLog(null)
-        }
+        // small delay to give browser/renderer breathing room between jobs
+        setTimeout(() => {
+          toast.dismiss(tId)
+          // Respect the max-downloads limit when moving to next queued item
+          if (exportQueue.length > 0 && downloadedCount + 1 < 2) {
+            const [next, ...rest] = exportQueue
+            setExportQueue(rest)
+            setDirectExportLog(next)
+          } else {
+            setExporting(false)
+            setDirectExportLog(null)
+            if (downloadedCount + 1 >= 2 && exportQueue.length > 0) {
+              setExportQueue([])
+              toast("Download limit reached (2). Use Report Preview for remaining days.")
+            }
+          }
+        }, 150)
       })
   }, [directExportLog])
 
@@ -549,7 +581,14 @@ export default function App() {
                   {!result?.logs?.length && (
                     <div className="h-full flex items-center justify-center text-textSecondary">No logs yet. Submit the form to generate logs.</div>
                   )}
-                  
+                  {result?.logs?.length ? (
+                    <div className="mb-3 flex items-center justify-end gap-3">
+                      <label className="text-xs flex items-center gap-2">
+                        <input type="checkbox" checked={uploadEnabled} onChange={(e)=>setUploadEnabled(e.target.checked)} />
+                        Also upload to backend
+                      </label>
+                    </div>
+                  ) : null}
                   <div className="space-y-4">
                     {(result?.logs || []).map((log, idx) => (
                       <div key={idx} className="rounded-xl shadow border border-slate-200 overflow-hidden">
