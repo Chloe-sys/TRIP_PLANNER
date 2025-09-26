@@ -12,13 +12,17 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Python deps
-COPY requirements.txt /tmp/requirements.txt
+COPY backend/requirements.txt /tmp/requirements.txt
 RUN pip install --upgrade pip \
     && pip install -r /tmp/requirements.txt
 
+# Copy application source
+COPY backend/ /app/
+
 # App source (mounted in compose), copy entrypoint
-COPY entrypoint.sh /app/entrypoint.sh
+COPY backend/entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 
 EXPOSE 8000
 
+ENTRYPOINT ["/app/entrypoint.sh"]
