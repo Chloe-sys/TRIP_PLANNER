@@ -37,6 +37,9 @@ export default function App() {
   const [exportLog, setExportLog] = useState(null)
   // Hidden direct-export renderer state
   const [directExportLog, setDirectExportLog] = useState(null)
+  // Export queue for user-initiated saves (one-by-one, sequential)
+  const [exportQueue, setExportQueue] = useState([])
+  const [exporting, setExporting] = useState(false)
   const hiddenRef = useRef(null)
 
   const handleChange = (e) => {
@@ -211,7 +214,13 @@ export default function App() {
 
   // Helper to export a specific log without opening the modal
   const saveLogAsPdf = (log) => {
-    setDirectExportLog(log)
+    // If an export is in progress, enqueue; otherwise start immediately
+    if (directExportLog || exporting) {
+      setExportQueue((q) => [...q, log])
+    } else {
+      setExporting(true)
+      setDirectExportLog(log)
+    }
   }
 
   // When directExportLog is set, render hidden ReportPreview and export to PDF
@@ -219,9 +228,24 @@ export default function App() {
     if (!directExportLog) return
     const node = hiddenRef.current
     if (!node) return
+    const tId = toast.loading(`Exporting Day ${directExportLog.day}...`)
     exportNodeToPdf(node, `HOS-Day-${directExportLog.day}.pdf`, !!directExportLog.compliant, result?.meta)
+      .then((pdf) => {
+        // Upload to backend with size guard handled inside
+        uploadPdfToBackend(result?.meta?.document_id, pdf)
+      })
       .catch(() => toast.error('Failed to generate PDF'))
-      .finally(() => setDirectExportLog(null))
+      .finally(() => {
+        toast.dismiss(tId)
+        if (exportQueue.length > 0) {
+          const [next, ...rest] = exportQueue
+          setExportQueue(rest)
+          setDirectExportLog(next)
+        } else {
+          setExporting(false)
+          setDirectExportLog(null)
+        }
+      })
   }, [directExportLog])
 
   function hoursFromSegments(segments, status) {
@@ -525,6 +549,7 @@ export default function App() {
                   {!result?.logs?.length && (
                     <div className="h-full flex items-center justify-center text-textSecondary">No logs yet. Submit the form to generate logs.</div>
                   )}
+                  
                   <div className="space-y-4">
                     {(result?.logs || []).map((log, idx) => (
                       <div key={idx} className="rounded-xl shadow border border-slate-200 overflow-hidden">
