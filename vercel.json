@@ -10,8 +10,8 @@
       }
     }
   ],
-  "buildCommand": "npm --prefix frontend ci && npm --prefix frontend run build",
-  "installCommand": "npm --prefix frontend ci",
+  "buildCommand": "npm --prefix frontend install && npm --prefix frontend run build",
+  "installCommand": "npm --prefix frontend install",
   "routes": [
     { "src": "/(.*)", "dest": "/$1" }
   ],
