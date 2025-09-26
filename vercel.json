@@ -6,12 +6,12 @@
       "src": "frontend/package.json",
       "use": "@vercel/static-build",
       "config": {
-        "distDir": "frontend/dist"
+        "distDir": "dist"
       }
     }
   ],
-  "buildCommand": "npm --prefix frontend install && npm --prefix frontend run build",
-  "installCommand": "npm --prefix frontend install",
+  "buildCommand": "npm run build",
+  "installCommand": "npm install",
   "routes": [
     { "src": "/(.*)", "dest": "/$1" }
   ],
