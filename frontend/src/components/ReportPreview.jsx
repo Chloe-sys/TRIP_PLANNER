@@ -54,7 +54,7 @@ const ReportPreview = forwardRef(function ReportPreview({ log, form, result }, r
         </div>
         <div className="px-4 pb-4">
           {log.svg_data_uri ? (
-            <img src={log.svg_data_uri} alt={`HOS log day ${log.day}`} className="w-full rounded border" />
+            <img src={log.svg_data_uri} alt={`HOS log day ${log.day}`} className="w-full h-auto rounded border" />
           ) : null}
         </div>
 

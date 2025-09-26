@@ -2,7 +2,7 @@ import React, { useMemo, useState, useRef, useEffect } from 'react'
 import axios from 'axios'
 import DatePicker from 'react-datepicker'
 import 'react-datepicker/dist/react-datepicker.css'
-import { MapContainer, TileLayer, Polyline, Marker, Popup, useMap } from 'react-leaflet'
+import { MapContainer, TileLayer, Polyline, Marker, Popup, Tooltip, useMap } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
 import { Toaster, toast } from 'react-hot-toast'
 import L from 'leaflet'
@@ -275,8 +275,6 @@ export default function App() {
                 <div>Generated: {result?.meta?.generated_at ? new Date(result.meta.generated_at).toLocaleDateString(undefined, { weekday:'long', month:'long', day:'numeric', year:'numeric' }) : '—'}</div>
                 <div className="opacity-80">Document ID: {result?.meta?.document_id || '—'}</div>
               </div>
-              <button className="bg-white/10 hover:bg-white/20 px-3 py-1 rounded" onClick={printNow}>PRINT</button>
-              <button className="bg-primary text-white px-3 py-1 rounded" onClick={download}>DOWNLOAD PDF</button>
               <button className="ml-2 text-white/80 hover:text-white" onClick={onClose}>✕</button>
             </div>
           </div>
@@ -359,8 +357,52 @@ export default function App() {
     return new Date(start.getTime() + ms)
   }, [form.start_datetime, result])
 
+  // Helper map child to fit bounds to the route polyline
+  function FitToPolyline({ positions }) {
+    const map = useMap()
+    useEffect(() => {
+      if (!positions || positions.length < 2) return
+      const bounds = positions.reduce((acc, p) => {
+        if (!acc) return [[p[0], p[1]],[p[0], p[1]]]
+        return [[Math.min(acc[0][0], p[0]), Math.min(acc[0][1], p[1])],[Math.max(acc[1][0], p[0]), Math.max(acc[1][1], p[1])]]
+      }, null)
+      if (bounds) map.fitBounds(bounds, { padding: [40, 40] })
+    }, [positions, map])
+    return null
+  }
+
+  // Small visual stepper below map
+  function Stepper({ stops }) {
+    const icons = ['✈️','⛽','🛌','📦','🏁']
+    const items = stops && stops.length ? stops.slice(0,5) : new Array(5).fill(null)
+    return (
+      <div className="w-full bg-white/10 rounded-lg p-3">
+        <div className="flex items-center justify-between">
+          {items.map((s, i) => (
+            <div key={i} className="flex-1 flex items-center">
+              <div className={`w-8 h-8 rounded-full flex items-center justify-center text-white text-sm ${s? 'bg-primary' : 'bg-white/20'}`}>{icons[i%icons.length]}</div>
+              {i < items.length-1 && <div className="flex-1 h-1 mx-2 rounded-full" style={{background: 'linear-gradient(90deg, #00A2FF, #6610F2)'}}></div>}
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="min-h-screen bg-bgPrimary text-textPrimary">
+      {/* App Header */}
+      <header className="bg-navy-900 text-white">
+        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
+          <div>
+            <h1 className="text-lg font-semibold tracking-wide">HOS TRIP PLANNER</h1>
+            <p className="text-[11px] opacity-80">Compliant routes, safe drives</p>
+          </div>
+          <nav className="hidden md:flex items-center gap-6 text-sm">
+            <a href="https://www.fmcsa.dot.gov/regulations/hours-service/summary-hours-service-regulations" target="_blank" rel="noreferrer" className="hover:text-primary">About HOS</a>
+          </nav>
+        </div>
+      </header>
       {/* Hidden renderer for direct PDF export (off-screen) */}
       {directExportLog && (
         <div style={{ position: 'absolute', left: -99999, top: 0 }}>
@@ -421,12 +463,10 @@ export default function App() {
             </div>
           </form>
         </section>
-        <section className="bg-bgPrimary p-0 rounded-xl shadow border border-slate-200 col-span-2 overflow-hidden">
-          <div className="h-96">
-            {activeTab === 'map' ? (
-              <div className="h-full relative">
-                <div className="absolute inset-0 rounded-none" style={{background: 'linear-gradient(180deg, #0B2344 0%, #0B2344 60%, #007BFF33 100%)'}}></div>
-                <div className="absolute inset-0 opacity-20" style={{backgroundImage: 'linear-gradient(#ffffff14 1px, transparent 1px), linear-gradient(90deg, #ffffff14 1px, transparent 1px)', backgroundSize: '40px 40px'}}></div>
+      <section className="bg-bgPrimary p-0 rounded-xl shadow border border-slate-200 col-span-2 overflow-hidden">
+          {activeTab === 'map' ? (
+            <>
+              <div className="h-96">
                 <MapContainer center={[39.5, -98.35]} zoom={4} style={{ height: '100%', width: '100%' }}>
                   <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" attribution="&copy; OpenStreetMap contributors" />
                   {polyline.length > 0 && (
@@ -444,108 +484,101 @@ export default function App() {
                       {startLatLng && (
                         <Marker position={startLatLng} icon={L.divIcon({className:'truck-start', html:'<div style="font-size:18px">🚚</div>', iconSize:[18,18], iconAnchor:[9,9]})}>
                           <Popup>Start</Popup>
+                          <Tooltip direction="top" offset={[0,-6]} permanent={false}>Start</Tooltip>
                         </Marker>
                       )}
                       {endLatLng && (
                         <Marker position={endLatLng} icon={L.divIcon({className:'truck-end', html:'<div style=\"font-size:18px\">🏁</div>', iconSize:[18,18], iconAnchor:[9,9]})}>
                           <Popup>End</Popup>
+                          <Tooltip direction="top" offset={[0,-6]} permanent={false}>End</Tooltip>
                         </Marker>
                       )}
+                      {(result?.route?.stops || []).filter(s => s && s.lat != null && s.lng != null).map((s, idx) => (
+                        <Marker key={idx} position={[s.lat, s.lng]} icon={L.divIcon({className:'stop-dot', html:'<div class="stop-dot-visual"></div>', iconSize:[10,10], iconAnchor:[5,5]})}>
+                          <Popup>
+                            <div className="text-sm">
+                              <div className="font-semibold">{s.type}</div>
+                              {s.label && <div>{s.label}</div>}
+                              {s.at && <div>At: {new Date(s.at).toLocaleString()}</div>}
+                              {s.duration_minutes && <div>Duration: {s.duration_minutes} min</div>}
+                            </div>
+                          </Popup>
+                          <Tooltip direction="top" offset={[0,-6]} permanent={false}>{s.label || s.type}</Tooltip>
+                        </Marker>
+                      ))}
                     </>
                   )}
-                  {(result?.route?.stops || []).filter(s => s && s.lat != null && s.lng != null).map((s, idx) => (
-                    <Marker key={idx} position={[s.lat, s.lng]}>
-                      <Popup>
-                        <div className="text-sm">
-                          <div className="font-semibold">{s.type}</div>
-                          {s.label && <div>{s.label}</div>}
-                          {s.at && <div>At: {new Date(s.at).toLocaleString()}</div>}
-                          {s.duration_minutes && <div>Duration: {s.duration_minutes} min</div>}
-                        </div>
-                      </Popup>
-                    </Marker>
-                  ))}
                 </MapContainer>
-                {result && (
-                  <div className="absolute top-3 right-3 bg-green-500 text-white text-xs font-semibold px-3 py-1 rounded-full shadow">
-                    HOS COMPLIANT
-                  </div>
-                )}
-                {result && (
-                  <div className="absolute bottom-4 left-4 right-4">
-                    <Stepper stops={result.route?.stops || []} />
-                    <div className="mt-3 bg-white/10 backdrop-blur rounded-md p-2">
-                      <div className="flex items-center justify-between text-xs text-white/90">
-                        <span>Trip Progress</span>
-                        <span>Day {1} of {Math.max(1, result.logs?.length || 1)}</span>
-                      </div>
-                      <div className="mt-1 h-2 bg-white/20 rounded-full overflow-hidden">
-                        <div className="h-full bg-primary" style={{ width: `${Math.min(100, (polyline.length ? 60 : 0))}%` }}></div>
-                      </div>
-                    </div>
-                  </div>
-                )}
               </div>
-            ) : (
-              <div className="h-full p-4 overflow-auto">
-                {!result?.logs?.length && (
-                  <div className="h-full flex items-center justify-center text-textSecondary">No logs yet. Submit the form to generate logs.</div>
-                )}
-                <div className="space-y-4">
-                  {(result?.logs || []).map((log, idx) => (
-                    <div key={idx} className="rounded-xl shadow border border-slate-200 overflow-hidden">
-                      <div className="px-4 py-3 bg-navy-800 text-white flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span>📅</span>
-                          <div className="font-semibold">Day {log.day}</div>
-                          <div className="text-white/80 text-sm">{log.date}</div>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className={`text-xs px-2 py-0.5 rounded-full ${log.compliant ? 'bg-green-600/90' : 'bg-yellow-500/90'}`}>{log.compliant ? 'COMPLIANT' : 'REVIEW'}</span>
-                          <button
-                            type="button"
-                            className="text-xs bg-white/10 hover:bg-white/20 px-2 py-1 rounded border border-white/20"
-                            onClick={() => setExportLog(log)}
-                          >
-                            REPORT PREVIEW
-                          </button>
-                          <button
-                            type="button"
-                            className="text-xs bg-white text-slate-900 border border-white/40 hover:bg-slate-100 px-2 py-1 rounded font-semibold"
-                            onClick={() => saveLogAsPdf(log)}
-                          >
-                            SAVE AS PDF
-                          </button>
-                        </div>
+              {result && (
+                    <div className="mt-3 px-3 pb-3">
+                      <div className="flex items-center justify-between">
+                        <div className="text-xs font-semibold px-2 py-1 rounded-full bg-green-500 text-white">HOS COMPLIANT</div>
+                        <div className="text-xs text-textSecondary">Day {1} of {Math.max(1, result.logs?.length || 1)}</div>
                       </div>
-                      <div className="p-4">
-                        <div className="rounded-lg border bg-white overflow-hidden">
-                          {log.svg_data_uri ? (
-                            <img src={log.svg_data_uri} alt={`HOS log day ${log.day}`} className="w-full" />
-                          ) : (
-                            <div className="h-40 bg-bgSecondary flex items-center justify-center text-textSecondary">Log preview unavailable</div>
-                          )}
-                        </div>
-                        <div className="grid grid-cols-3 gap-4 mt-3">
-                          <MiniStat label="DRIVING" value={hoursFromSegments(log.segments, 'DRIVING').toFixed(1) + 'h'} helper="of 11h limit" color="text-green-600" />
-                          <MiniStat label="ON DUTY" value={(hoursFromSegments(log.segments, 'ON_DUTY') + hoursFromSegments(log.segments, 'DRIVING')).toFixed(1) + 'h'} helper="of 14h limit" />
-                          <MiniStat label="OFF DUTY" value={hoursFromSegments(log.segments, 'OFF_DUTY').toFixed(1) + 'h'} helper="min 10h required" color="text-red-500" />
-                        </div>
+                      <div className="mt-2">
+                        <Stepper stops={result.route?.stops || []} />
                       </div>
                     </div>
-                  ))}
+                  )}
+                </>
+              ) : (
+                <div className="h-full p-4 overflow-auto">
+                  {!result?.logs?.length && (
+                    <div className="h-full flex items-center justify-center text-textSecondary">No logs yet. Submit the form to generate logs.</div>
+                  )}
+                  <div className="space-y-4">
+                    {(result?.logs || []).map((log, idx) => (
+                      <div key={idx} className="rounded-xl shadow border border-slate-200 overflow-hidden">
+                        <div className="px-4 py-3 bg-navy-800 text-white flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <span>📅</span>
+                            <div className="font-semibold">Day {log.day}</div>
+                            <div className="text-white/80 text-sm">{log.date}</div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className={`text-xs px-2 py-0.5 rounded-full ${log.compliant ? 'bg-green-600/90' : 'bg-yellow-500/90'}`}>{log.compliant ? 'COMPLIANT' : 'REVIEW'}</span>
+                            <button
+                              type="button"
+                              className="text-xs bg-white/10 hover:bg-white/20 px-2 py-1 rounded border border-white/20"
+                              onClick={() => setExportLog(log)}
+                            >
+                              REPORT PREVIEW
+                            </button>
+                            <button
+                              type="button"
+                              className="text-xs bg-white text-slate-900 border border-white/40 hover:bg-slate-100 px-2 py-1 rounded font-semibold"
+                              onClick={() => saveLogAsPdf(log)}
+                            >
+                              SAVE AS PDF
+                            </button>
+                          </div>
+                        </div>
+                        <div className="p-4">
+                          <div className="rounded-lg border bg-white overflow-hidden">
+                            {log.svg_data_uri ? (
+                              <img src={log.svg_data_uri} alt={`HOS log day ${log.day}`} className="w-full h-auto" />
+                            ) : (
+                              <div className="h-40 bg-bgSecondary flex items-center justify-center text-textSecondary">Log preview unavailable</div>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-3 gap-4 mt-3">
+                            <MiniStat label="DRIVING" value={hoursFromSegments(log.segments, 'DRIVING').toFixed(1) + 'h'} helper="of 11h limit" color="text-green-600" />
+                            <MiniStat label="ON DUTY" value={(hoursFromSegments(log.segments, 'ON_DUTY') + hoursFromSegments(log.segments, 'DRIVING')).toFixed(1) + 'h'} helper="of 14h limit" />
+                            <MiniStat label="OFF DUTY" value={hoursFromSegments(log.segments, 'OFF_DUTY').toFixed(1) + 'h'} helper="min 10h required" color="text-red-500" />
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
-          <div className="p-4 grid grid-cols-1 md:grid-cols-4 gap-4 border-t bg-bgSecondary/50">
-            <Stat label="Distance" value={result?.route?.distance_miles ? `${Math.round(result.route.distance_miles)}` : '--'} suffix="miles" />
-            <Stat label="Driving Time" value={result?.route?.duration_hours ? `${result.route.duration_hours.toFixed(1)}` : '--'} suffix="total hours" accent="time" />
-            <Stat label="Fuel Stops" value={`${(result?.route?.stops || []).filter(s=>s.type==='FUEL').length}`} suffix="locations" />
-            <Stat label="Arrival" value={arrivalInfo ? arrivalInfo.toLocaleDateString(undefined,{month:'short', day:'numeric'}) : '--'} suffix={arrivalInfo ? arrivalInfo.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : ''} />
-          </div>
-        </section>
+              )}
+          </section>
       </main>
+      {/* Report Preview Modal */}
+      {exportLog && (
+        <ExportModal onClose={() => setExportLog(null)} log={exportLog} form={form} result={result} />
+      )}
 
       {/* Floating History toggle */}
       {activeTab !== 'history' ? (
@@ -578,46 +611,6 @@ export default function App() {
           <History />
         </div>
       )}
-    </div>
-  )
-}
-
-function Stat({ label, value, suffix = '', accent }) {
-  return (
-    <div>
-      <div className="text-xs uppercase tracking-wide text-textSecondary">{label}</div>
-      <div className={"text-lg font-semibold " + (accent==='time' ? 'text-green-600' : '')}>{value}</div>
-      {suffix && <div className="text-[11px] text-textSecondary">{suffix}</div>}
-    </div>
-  )
-}
-
-function FitToPolyline({ positions }) {
-  const map = useMap()
-  React.useEffect(() => {
-    if (!positions || positions.length < 2) return
-    const bounds = positions.reduce((acc, p) => {
-      if (!acc) return [[p[0], p[1]],[p[0], p[1]]]
-      return [[Math.min(acc[0][0], p[0]), Math.min(acc[0][1], p[1])],[Math.max(acc[1][0], p[0]), Math.max(acc[1][1], p[1])]]
-    }, null)
-    if (bounds) map.fitBounds(bounds, { padding: [40, 40] })
-  }, [positions, map])
-  return null
-}
-
-function Stepper({ stops }) {
-  const icons = ['✈️','⛽','🛌','📦','🏁']
-  const items = stops && stops.length ? stops.slice(0,5) : new Array(5).fill(null)
-  return (
-    <div className="w-full bg-white/10 rounded-lg p-3">
-      <div className="flex items-center justify-between">
-        {items.map((s, i) => (
-          <div key={i} className="flex-1 flex items-center">
-            <div className={`w-8 h-8 rounded-full flex items-center justify-center text-white text-sm ${s? 'bg-primary' : 'bg-white/20'}`}>{icons[i%icons.length]}</div>
-            {i < items.length-1 && <div className="flex-1 h-1 mx-2 rounded-full" style={{background: 'linear-gradient(90deg, #00A2FF, #6610F2)'}}></div>}
-          </div>
-        ))}
-      </div>
     </div>
   )
 }
