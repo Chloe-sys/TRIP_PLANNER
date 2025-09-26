@@ -37,23 +37,12 @@ export default function App() {
   const [exportLog, setExportLog] = useState(null)
   // Hidden direct-export renderer state
   const [directExportLog, setDirectExportLog] = useState(null)
-  // Export queue for user-initiated saves (one-by-one, sequential)
-  const [exportQueue, setExportQueue] = useState([])
-  const [exporting, setExporting] = useState(false)
   const hiddenRef = useRef(null)
 
   const handleChange = (e) => {
     const { name, value } = e.target
     setForm((f) => ({ ...f, [name]: value }))
   }
-
-  // When a new plan is computed, clear any leftover queue
-  useEffect(() => {
-    if (!result?.meta?.document_id) return
-    setExportQueue([])
-    setExporting(false)
-    setDirectExportLog(null)
-  }, [result?.meta?.document_id])
 
   // Simple stat card used under the map
   function Stat({ label, value, suffix = '', accent }) {
@@ -222,13 +211,7 @@ export default function App() {
 
   // Helper to export a specific log without opening the modal
   const saveLogAsPdf = (log) => {
-    // If an export is in progress, enqueue; otherwise start immediately
-    if (directExportLog || exporting) {
-      setExportQueue((q) => [...q, log])
-    } else {
-      setExporting(true)
-      setDirectExportLog(log)
-    }
+    setDirectExportLog(log)
   }
 
   // When directExportLog is set, render hidden ReportPreview and export to PDF
@@ -236,27 +219,9 @@ export default function App() {
     if (!directExportLog) return
     const node = hiddenRef.current
     if (!node) return
-    const tId = toast.loading(`Exporting Day ${directExportLog.day}...`)
     exportNodeToPdf(node, `HOS-Day-${directExportLog.day}.pdf`, !!directExportLog.compliant, result?.meta)
-      .then((pdf) => uploadPdfToBackend(result?.meta?.document_id, pdf))
-      .catch((e) => {
-        console.warn('PDF export error', e)
-        toast.error('Failed to generate PDF')
-      })
-      .finally(() => {
-        // small delay to give browser/renderer breathing room between jobs
-        setTimeout(() => {
-          toast.dismiss(tId)
-          if (exportQueue.length > 0) {
-            const [next, ...rest] = exportQueue
-            setExportQueue(rest)
-            setDirectExportLog(next)
-          } else {
-            setExporting(false)
-            setDirectExportLog(null)
-          }
-        }, 150)
-      })
+      .catch(() => toast.error('Failed to generate PDF'))
+      .finally(() => setDirectExportLog(null))
   }, [directExportLog])
 
   function hoursFromSegments(segments, status) {
@@ -560,7 +525,6 @@ export default function App() {
                   {!result?.logs?.length && (
                     <div className="h-full flex items-center justify-center text-textSecondary">No logs yet. Submit the form to generate logs.</div>
                   )}
-                  
                   <div className="space-y-4">
                     {(result?.logs || []).map((log, idx) => (
                       <div key={idx} className="rounded-xl shadow border border-slate-200 overflow-hidden">
