@@ -44,6 +44,17 @@ export default function App() {
     setForm((f) => ({ ...f, [name]: value }))
   }
 
+  // Simple stat card used under the map
+  function Stat({ label, value, suffix = '', accent }) {
+    return (
+      <div>
+        <div className="text-xs uppercase tracking-wide text-textSecondary">{label}</div>
+        <div className={"text-lg font-semibold " + (accent==='time' ? 'text-green-600' : '')}>{value}</div>
+        {suffix && <div className="text-[11px] text-textSecondary">{suffix}</div>}
+      </div>
+    )
+  }
+
   // Render a jsPDF header bar that matches the mock
   const drawPdfHeader = (pdf, pageW, margin, compliant, meta) => {
     const headerH = 48
@@ -357,6 +368,10 @@ export default function App() {
     return new Date(start.getTime() + ms)
   }, [form.start_datetime, result])
 
+  const startInfo = useMemo(() => {
+    return form.start_datetime ? new Date(form.start_datetime) : new Date()
+  }, [form.start_datetime])
+
   // Helper map child to fit bounds to the route polyline
   function FitToPolyline({ positions }) {
     const map = useMap()
@@ -494,7 +509,11 @@ export default function App() {
                         </Marker>
                       )}
                       {(result?.route?.stops || []).filter(s => s && s.lat != null && s.lng != null).map((s, idx) => (
-                        <Marker key={idx} position={[s.lat, s.lng]} icon={L.divIcon({className:'stop-dot', html:'<div class="stop-dot-visual"></div>', iconSize:[10,10], iconAnchor:[5,5]})}>
+                        <Marker key={idx} position={[s.lat, s.lng]} icon={L.divIcon({
+                          className:'stop-dot',
+                          html:'<div style="width:10px;height:10px;border-radius:9999px;background:#f59e0b;border:1px solid #ffffff;box-shadow:0 0 0 1px rgba(0,0,0,0.2)"></div>',
+                          iconSize:[10,10], iconAnchor:[5,5]
+                        })}>
                           <Popup>
                             <div className="text-sm">
                               <div className="font-semibold">{s.type}</div>
@@ -511,16 +530,13 @@ export default function App() {
                 </MapContainer>
               </div>
               {result && (
-                    <div className="mt-3 px-3 pb-3">
-                      <div className="flex items-center justify-between">
-                        <div className="text-xs font-semibold px-2 py-1 rounded-full bg-green-500 text-white">HOS COMPLIANT</div>
-                        <div className="text-xs text-textSecondary">Day {1} of {Math.max(1, result.logs?.length || 1)}</div>
-                      </div>
-                      <div className="mt-2">
-                        <Stepper stops={result.route?.stops || []} />
-                      </div>
-                    </div>
-                  )}
+                <div className="p-4 grid grid-cols-1 md:grid-cols-4 gap-4 border-t bg-bgSecondary/50">
+                  <Stat label="Start Day" value={startInfo ? startInfo.toLocaleDateString(undefined,{month:'short', day:'numeric'}) : '--'} suffix={startInfo ? startInfo.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : ''} />
+                  <Stat label="Miles Traveled" value={result?.route?.distance_miles ? `${Math.round(result.route.distance_miles)}` : '--'} suffix="miles" />
+                  <Stat label="Fuel Stops" value={`${(result?.route?.stops || []).filter(s=>s.type==='FUEL').length}`} suffix="locations" />
+                  <Stat label="Arrival Date" value={arrivalInfo ? arrivalInfo.toLocaleDateString(undefined,{month:'short', day:'numeric'}) : '--'} suffix={arrivalInfo ? arrivalInfo.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : ''} />
+                </div>
+              )}
                 </>
               ) : (
                 <div className="h-full p-4 overflow-auto">
@@ -562,18 +578,14 @@ export default function App() {
                               <div className="h-40 bg-bgSecondary flex items-center justify-center text-textSecondary">Log preview unavailable</div>
                             )}
                           </div>
-                          <div className="grid grid-cols-3 gap-4 mt-3">
-                            <MiniStat label="DRIVING" value={hoursFromSegments(log.segments, 'DRIVING').toFixed(1) + 'h'} helper="of 11h limit" color="text-green-600" />
-                            <MiniStat label="ON DUTY" value={(hoursFromSegments(log.segments, 'ON_DUTY') + hoursFromSegments(log.segments, 'DRIVING')).toFixed(1) + 'h'} helper="of 14h limit" />
-                            <MiniStat label="OFF DUTY" value={hoursFromSegments(log.segments, 'OFF_DUTY').toFixed(1) + 'h'} helper="min 10h required" color="text-red-500" />
-                          </div>
                         </div>
                       </div>
                     ))}
                   </div>
                 </div>
               )}
-          </section>
+          
+        </section>
       </main>
       {/* Report Preview Modal */}
       {exportLog && (
