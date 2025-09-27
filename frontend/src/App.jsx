@@ -35,9 +35,6 @@ export default function App() {
   const [result, setResult] = useState(null)
   const [activeTab, setActiveTab] = useState('map') // 'map' | 'logs'
   const [exportLog, setExportLog] = useState(null)
-  // Hidden direct-export renderer state
-  const [directExportLog, setDirectExportLog] = useState(null)
-  const hiddenRef = useRef(null)
 
   const handleChange = (e) => {
     const { name, value } = e.target
@@ -182,17 +179,15 @@ export default function App() {
     return pdf
   }
 
-  const uploadPdfToBackend = async (documentId, pdf) => {
+  const uploadPdfToBackend = async (documentId, pdf, skipUpload = false) => {
     try {
-      if (!documentId || !pdf) return
+      if (!documentId || !pdf || skipUpload) return   // ⬅️ Skip if told
       const ab = pdf.output('arraybuffer')
       const b = new Blob([ab], { type: 'application/pdf' })
-      // Avoid uploading very large PDFs that could exceed server limits
       if (b.size > 6 * 1024 * 1024) {
         console.warn('PDF too large to upload (skipping):', b.size)
         return
       }
-      // Convert to data URI base64 for JSON upload for simplicity
       const buf = await b.arrayBuffer()
       let binary = ''
       const bytes = new Uint8Array(buf)
@@ -204,25 +199,11 @@ export default function App() {
       const dataUri = `data:application/pdf;base64,${b64}`
       await axios.post(`${API_BASE}/api/trips/${encodeURIComponent(documentId)}/pdf`, { pdf_data_uri: dataUri })
     } catch (e) {
-      // non-blocking; only log
       console.warn('PDF upload failed', e)
     }
   }
 
-  // Helper to export a specific log without opening the modal
-  const saveLogAsPdf = (log) => {
-    setDirectExportLog(log)
-  }
-
-  // When directExportLog is set, render hidden ReportPreview and export to PDF
-  useEffect(() => {
-    if (!directExportLog) return
-    const node = hiddenRef.current
-    if (!node) return
-    exportNodeToPdf(node, `HOS-Day-${directExportLog.day}.pdf`, !!directExportLog.compliant, result?.meta)
-      .catch(() => toast.error('Failed to generate PDF'))
-      .finally(() => setDirectExportLog(null))
-  }, [directExportLog])
+  // Per-log PDF download removed; use History modal to download
 
   function hoursFromSegments(segments, status) {
     if (!segments) return 0
@@ -252,7 +233,7 @@ export default function App() {
       try {
         const pdf = await exportNodeToPdf(node, `HOS-Day-${log.day}.pdf`, !!log.compliant, result?.meta)
         // Fire-and-forget upload to backend
-        uploadPdfToBackend(result?.meta?.document_id, pdf)
+        uploadPdfToBackend(result?.meta?.document_id, pdf, skipUpload)
         toast.success('PDF downloaded')
       } catch (e) {
         console.error(e)
@@ -261,12 +242,7 @@ export default function App() {
         toast.dismiss(tId)
       }
     }
-    const printNow = () => {
-      const w = window.open('', '_blank')
-      if (!w) return
-      w.document.write(`<img src='${log.svg_data_uri || ''}' style='width:100%'/>`)
-      w.document.close(); w.focus(); w.print();
-    }
+
     const driving = hoursFromSegments(log.segments,'DRIVING').toFixed(1)
     const onduty = (hoursFromSegments(log.segments,'DRIVING')+hoursFromSegments(log.segments,'ON_DUTY')).toFixed(1)
     const offduty = hoursFromSegments(log.segments,'OFF_DUTY').toFixed(1)
@@ -400,12 +376,7 @@ export default function App() {
           </nav>
         </div>
       </header>
-      {/* Hidden renderer for direct PDF export (off-screen) */}
-      {directExportLog && (
-        <div style={{ position: 'absolute', left: -99999, top: 0 }}>
-          <ReportPreview ref={hiddenRef} log={directExportLog} form={form} result={result} />
-        </div>
-      )}
+      {/* Direct PDF export removed; use History modal downloads */}
 
       {/* View toggle and main content wrapper */}
       <div className="max-w-6xl mx-auto px-4 pt-6">
@@ -543,13 +514,7 @@ export default function App() {
                             >
                               REPORT PREVIEW
                             </button>
-                            <button
-                              type="button"
-                              className="text-xs bg-white text-slate-900 border border-white/40 hover:bg-slate-100 px-2 py-1 rounded font-semibold"
-                              onClick={() => saveLogAsPdf(log)}
-                            >
-                              SAVE AS PDF
-                            </button>
+                            {/* Per-log download removed; use Report Preview or History to download */}
                           </div>
                         </div>
                         <div className="p-4">

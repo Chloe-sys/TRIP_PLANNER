@@ -1,7 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
+import ReportPreview from './ReportPreview'
+import html2canvas from 'html2canvas'
+import { jsPDF } from 'jspdf'
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/+$/, '')
 
 function Row({ t, onOpen }) {
   return (
@@ -25,6 +28,11 @@ function DetailModal({ documentId, onClose }) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  // Hidden renderer for exporting a specific day from history
+  const previewRef = useRef(null)
+  const [exportLog, setExportLog] = useState(null)
+  // Trip-level export ref
+  const tripRef = useRef(null)
 
   useEffect(() => {
     if (!documentId) return
@@ -37,7 +45,132 @@ function DetailModal({ documentId, onClose }) {
     }).finally(() => setLoading(false))
   }, [documentId])
 
-  // Removed download button as requested
+  // PDF header renderer (copied from App to keep identical look)
+  const drawPdfHeader = (pdf, pageW, margin, compliant, meta) => {
+    const headerH = 48
+    pdf.setFillColor(11, 35, 68)
+    pdf.rect(0, 0, pageW, headerH, 'F')
+    pdf.setTextColor(255,255,255)
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(14)
+    pdf.text('HOS COMPLIANCE EXPORT', margin, 30)
+    const pillW = 98, pillH = 20
+    const pillX = margin + 235
+    const pillY = 18
+    pdf.setFillColor(compliant ? 22 : 250, compliant ? 163 : 173, compliant ? 74 : 53)
+    if (pdf.roundedRect) {
+      pdf.roundedRect(pillX, pillY, pillW, pillH, 8, 8, 'F')
+    } else {
+      pdf.rect(pillX, pillY, pillW, pillH, 'F')
+    }
+    pdf.setTextColor(255,255,255)
+    pdf.setFontSize(11)
+    pdf.setFont('helvetica', 'bold')
+    pdf.text(compliant ? 'HOS COMPLIANT' : 'REVIEW', pillX + pillW/2, pillY + 14, { align: 'center' })
+    const gen = meta?.generated_at ? new Date(meta.generated_at).toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) : ''
+    const doc = meta?.document_id || ''
+    pdf.setTextColor(225,231,239)
+    pdf.setFont('helvetica', 'normal')
+    pdf.setFontSize(10)
+    if (gen) pdf.text(`Generated: ${gen}`, pageW - margin, 18, { align: 'right' })
+    if (doc) pdf.text(`Document ID: ${doc}`, pageW - margin, 32, { align: 'right' })
+    return headerH
+  }
+
+  const exportNodeToPdf = async (node, filename, compliant, meta) => {
+    const pdf = new jsPDF({ orientation: 'p', unit: 'pt', format: 'letter' })
+    const pageW = pdf.internal.pageSize.getWidth()
+    const pageH = pdf.internal.pageSize.getHeight()
+    const margin = 36
+    const maxW = pageW - margin * 2
+    const headerH = drawPdfHeader(pdf, pageW, margin, compliant, meta)
+    const contentTop = margin + headerH + 8
+    const contentHeightPerPage = pageH - contentTop - margin
+
+    // Chunked export to avoid memory spikes and match layout closely
+    const blocks = Array.from(node.querySelectorAll('.trip-block'))
+    let remaining = contentHeightPerPage
+    let usedOnPage = 0
+    const spacer = 24
+
+    for (const el of blocks) {
+      const prevBg = el.style.backgroundColor
+      el.style.backgroundColor = '#ffffff'
+      const scale = 2
+      const canvas = await html2canvas(el, { scale, useCORS: true, backgroundColor: '#ffffff', windowWidth: el.scrollWidth, windowHeight: el.scrollHeight })
+      el.style.backgroundColor = prevBg
+
+      const imgW = canvas.width
+      const imgH = canvas.height
+      const ratio = maxW / imgW
+      const renderW = maxW
+      const renderH = imgH * ratio
+
+      let drawn = 0
+      while (drawn < renderH) {
+        if (drawn === 0 && remaining < Math.min(renderH, contentHeightPerPage)) {
+          pdf.addPage()
+          drawPdfHeader(pdf, pageW, margin, compliant, meta)
+          remaining = contentHeightPerPage
+          usedOnPage = 0
+        }
+
+        const sliceH = Math.min(remaining, renderH - drawn)
+        const sY = drawn / ratio
+        const sH = sliceH / ratio
+
+        const pageCanvas = document.createElement('canvas')
+        pageCanvas.width = imgW
+        pageCanvas.height = sH
+        const ctx = pageCanvas.getContext('2d')
+        ctx.drawImage(canvas, 0, sY, imgW, sH, 0, 0, imgW, sH)
+        const pageImg = pageCanvas.toDataURL('image/png')
+
+        const y = contentTop + usedOnPage
+        pdf.addImage(pageImg, 'PNG', margin, y, renderW, sliceH, undefined, 'FAST')
+
+        drawn += sliceH
+        remaining -= sliceH
+        usedOnPage += sliceH
+
+        if (drawn < renderH) {
+          pdf.addPage()
+          drawPdfHeader(pdf, pageW, margin, compliant, meta)
+          remaining = contentHeightPerPage
+          usedOnPage = 0
+        }
+      }
+
+      // spacing between blocks
+      if (remaining < spacer) {
+        pdf.addPage()
+        drawPdfHeader(pdf, pageW, margin, compliant, meta)
+        remaining = contentHeightPerPage
+        usedOnPage = 0
+      } else {
+        remaining -= spacer
+        usedOnPage += spacer
+      }
+    }
+
+    pdf.save(filename)
+    return pdf
+  }
+
+  const downloadWholeTrip = async () => {
+    if (!tripRef.current || !data) return
+    const meta = { generated_at: data.generated_at, document_id: documentId, start_datetime: data.start_datetime }
+    await exportNodeToPdf(tripRef.current, `Trip-${documentId}.pdf`, !!(data.logs||[]).every(l=>l.compliant), meta)
+  }
+
+  useEffect(() => {
+    if (!exportLog || !data) return
+    const node = previewRef.current
+    if (!node) return
+    const meta = { generated_at: data.generated_at, document_id, start_datetime: data.start_datetime }
+    exportNodeToPdf(node, `HOS-Day-${exportLog.day}.pdf`, !!exportLog.compliant, meta)
+      .finally(() => setExportLog(null))
+  }, [exportLog, data])
 
   if (!documentId) return null
   return (
@@ -47,15 +180,16 @@ function DetailModal({ documentId, onClose }) {
         <div className="px-4 py-3 bg-navy-900 text-white flex items-center justify-between">
           <div className="font-semibold">Trip Details — {documentId}</div>
           <div className="flex items-center gap-2">
+            <button className="bg-white/10 hover:bg-white/20 px-3 py-1 rounded" onClick={downloadWholeTrip}>Download Trip PDF</button>
             <button className="ml-2 bg-white/10 hover:bg-white/20 px-3 py-1 rounded" onClick={onClose}>✕</button>
           </div>
         </div>
-        <div className="flex-1 overflow-auto p-4">
+        <div className="flex-1 overflow-auto p-4" ref={tripRef}>
           {loading && <div>Loading…</div>}
           {error && <div className="text-red-600">{error}</div>}
           {data && (
             <div className="space-y-4">
-              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="trip-block grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 <Info label="Generated" value={new Date(data.generated_at).toLocaleString()} />
                 <Info label="Start" value={new Date(data.start_datetime).toLocaleString()} />
                 <Info label="From" value={data.current_location} />
@@ -63,9 +197,9 @@ function DetailModal({ documentId, onClose }) {
                 <Info label="Dropoff" value={data.dropoff_location} />
                 <Info label="Miles" value={`${Math.round(data.distance_miles)} mi`} />
               </div>
-              <div>
+              <div className="trip-block">
                 <div className="font-semibold mb-2">Stops</div>
-                <div className="rounded border overflow-hidden">
+                <div className="rounded border overflow-hidden avoid-page-break">
                   <table className="w-full text-sm">
                     <thead className="bg-slate-100">
                       <tr>
@@ -92,7 +226,7 @@ function DetailModal({ documentId, onClose }) {
                 <div className="font-semibold mb-2">Logs</div>
                 <div className="space-y-3">
                   {(data.logs||[]).map((l, idx) => (
-                    <div key={idx} className="rounded border">
+                    <div key={idx} className="trip-block rounded border avoid-page-break">
                       <div className="px-3 py-2 bg-navy-800 text-white flex items-center justify-between">
                         <div className="font-semibold">Day {l.day} — {l.date}</div>
                         <span className={`text-xs px-2 py-0.5 rounded-full ${l.compliant ? 'bg-green-600/90' : 'bg-yellow-500/90'}`}>{l.compliant ? 'COMPLIANT' : 'REVIEW'}</span>
@@ -101,11 +235,31 @@ function DetailModal({ documentId, onClose }) {
                         {l.svg_data_uri ? (
                           <img src={l.svg_data_uri} alt={`Day ${l.day}`} className="w-full rounded border" />
                         ) : null}
+                        {/* Per-day download removed; use header 'Download Trip PDF' */}
                       </div>
                     </div>
                   ))}
                 </div>
               </div>
+            </div>
+          )}
+          {/* Hidden renderer for exporting */}
+          {exportLog && (
+            <div style={{ position: 'absolute', left: -99999, top: 0 }}>
+              <ReportPreview
+                ref={previewRef}
+                log={exportLog}
+                form={{
+                  current_location: data?.current_location || '-',
+                  pickup_location: data?.pickup_location || '-',
+                  dropoff_location: data?.dropoff_location || '-',
+                  current_cycle_used_hours: data?.cycle_used_hours || 0,
+                }}
+                result={{
+                  meta: { generated_at: data?.generated_at, document_id, start_datetime: data?.start_datetime },
+                  route: { distance_miles: data?.distance_miles || 0 },
+                }}
+              />
             </div>
           )}
         </div>
