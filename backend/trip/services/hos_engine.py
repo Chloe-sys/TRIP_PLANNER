@@ -176,11 +176,6 @@ class HOSEngine:
         from urllib.parse import quote
         return f"data:image/svg+xml;charset=utf-8,{quote(svg)}"
 
-    @staticmethod
-    def pdf_data_uri(pdf_bytes: bytes) -> str:
-        # Deprecated: server-side PDF export removed in favor of client-side DOM capture
-        raise NotImplementedError("Server-side PDF generation has been removed. Use client-side export.")
-
     def simulate_with_route(self, total_distance_miles: float, duration_hours: float, polyline: List[List[float]], avg_speed_mph: float = 60.0) -> SimulationResult:
         """A more complete day-by-day simulation honoring HOS constraints and fuel every ~1000 miles.
         This uses an average MPH to convert miles to time and positions fuel stops along the route polyline.

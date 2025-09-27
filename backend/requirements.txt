@@ -11,5 +11,3 @@ gunicorn==22.0.0
 pytest==8.3.2
 pytest-django==4.9.0
 
-# Note: psycopg2-binary is required in Docker (python:3.11-slim) for Postgres.
-# On macOS with Python 3.13 you might see build issues; use the Docker stack or Python 3.11 locally.
