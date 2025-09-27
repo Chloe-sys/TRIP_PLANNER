@@ -544,7 +544,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setActiveTab('history')}
-          className="fixed bottom-4 right-4 px-3 py-2 rounded-full bg-navy-800 text-white shadow-lg border border-white/10"
+          className="fixed bottom-20 right-4 px-3 py-2 rounded-full bg-navy-800 text-white shadow-lg border border-white/10"
         >
           History
         </button>
@@ -552,7 +552,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setActiveTab('logs')}
-          className="fixed bottom-4 right-4 px-3 py-2 rounded-full bg-navy-800 text-white shadow-lg border border-white/10"
+          className="fixed bottom-20 right-4 px-3 py-2 rounded-full bg-navy-800 text-white shadow-lg border border-white/10"
         >
           Close History
         </button>
@@ -570,6 +570,16 @@ export default function App() {
           <History />
         </div>
       )}
+
+      {/* Footer */}
+      <footer className="mt-6 bg-navy-900 text-white">
+        <div className="max-w-6xl mx-auto px-4 py-4 text-sm flex items-center justify-between">
+          <span>HOS Trip Planner</span>
+          <span>
+            Built by <a href="https://github.com/Chloe-sys" target="_blank" rel="noreferrer" className="text-white underline/20 hover:underline">Chloe Ishimwe</a>
+          </span>
+        </div>
+      </footer>
     </div>
   )
 }
